@@ -1,12 +1,9 @@
 """
-Utility & Heuristic Evaluation Functions for Adversarial Emergency Routing.
+Configurable Normalized Objective & Heuristic Evaluation Functions.
 
-Incorporates all 5 required road metrics:
-  1. Road Distance (edge length + shortest remaining road cost to destination)
-  2. Traffic Congestion (0-100)
-  3. Waterlogging Level (0-100)
-  4. Road Damage (0-100) & Road Block flag
-  5. Road Safety (0-100, higher = safer; unsafe roads heavily penalized)
+Cost = w1 * Distance_norm + w2 * Traffic_norm + w3 * Waterlogging_norm
+     + w4 * RoadDamage_norm + w5 * SafetyRisk_norm
+Utility = -Cost (with goal bonus / dead-end penalty in lookahead EVAL(s)).
 """
 
 from __future__ import annotations
@@ -14,7 +11,7 @@ from __future__ import annotations
 import heapq
 from typing import Dict, FrozenSet, Optional, Tuple
 
-from src.game.state import EdgeMetrics, GameState
+from src.game.state import EdgeMetrics, GameState, ObjectiveWeights
 from src.network.dhaka_network import RoadSubgraph
 
 GOAL_BONUS = 3500.0
@@ -22,29 +19,36 @@ DEAD_END_PENALTY = 2500.0
 TARGET_SWITCH_PENALTY = 150.0
 
 _DIST_CACHE: Dict[Tuple[int, str, int, FrozenSet[Tuple[int, int]]], Dict[int, float]] = {}
-_COST_CACHE: Dict[Tuple[int, str, int, FrozenSet[Tuple[int, int]]], Dict[int, float]] = {}
+_COST_CACHE: Dict[Tuple[int, str, int, FrozenSet[Tuple[int, int]], Tuple[float, ...]], Dict[int, float]] = {}
 
 
-def edge_penalty(length_m: float, m: EdgeMetrics) -> float:
+def edge_penalty(
+    length_m: float,
+    m: EdgeMetrics,
+    weights: Optional[ObjectiveWeights] = None,
+) -> float:
     """
-    Computes traversal cost/penalty for a single edge combining all 5 metrics.
-    Higher cost = worse road. Road safety is strongly weighted so unsafe roads
-    are penalized even when congestion is low.
+    Computes normalized weighted traversal cost combining all 5 road metrics.
+    Higher cost = worse road; blocked roads incur prohibitive cost.
     """
+    w = weights or ObjectiveWeights()
     if m.blocked:
         return 1400.0 + (length_m / 1000.0) * 200.0
 
-    km = max(0.02, length_m / 1000.0)
-    dist_cost = km * 100.0
-    cong_cost = km * (m.congestion / 100.0) * 145.0
-    water_cost = km * (m.waterlogging / 100.0) * 135.0
-    damage_cost = km * (m.damage / 100.0) * 115.0
+    dist_norm = max(0.02, length_m / 1000.0)
+    traffic_norm = min(1.0, max(0.0, m.congestion / 100.0))
+    water_norm = min(1.0, max(0.0, m.waterlogging / 100.0))
+    damage_norm = min(1.0, max(0.0, m.damage / 100.0))
+    safety_risk_norm = min(1.0, max(0.0, (100.0 - m.safety) / 100.0))
 
-    safety_deficit = max(0.0, 100.0 - m.safety) / 100.0
-    # Non-linear safety penalty ensures low-safety alleys are strongly avoided
-    safety_cost = km * (safety_deficit * 170.0 + (safety_deficit ** 2) * 160.0)
-
-    return dist_cost + cong_cost + water_cost + damage_cost + safety_cost
+    weighted_sum = (
+        w.w_distance
+        + w.w_traffic * traffic_norm
+        + w.w_waterlogging * water_norm
+        + w.w_damage * damage_norm
+        + w.w_safety * (safety_risk_norm + 0.9 * (safety_risk_norm ** 2))
+    )
+    return 100.0 * dist_norm * weighted_sum
 
 
 def compute_path_to_target_distances(
@@ -52,10 +56,7 @@ def compute_path_to_target_distances(
     target_node: int,
     blocked_edges: Optional[FrozenSet[Tuple[int, int]]] = None,
 ) -> Dict[int, float]:
-    """
-    Computes road-topology shortest distance (in meters) from every reachable node
-    in `network` to `target_node` avoiding `blocked_edges` via reverse Dijkstra.
-    """
+    """Computes shortest road distance (meters) to `target_node` avoiding `blocked_edges`."""
     bset = blocked_edges or frozenset()
     cache_key = (network.size_target, network.scenario, target_node, bset)
     if cache_key in _DIST_CACHE:
@@ -88,13 +89,12 @@ def compute_cost_to_target(
     network: RoadSubgraph,
     target_node: int,
     blocked_edges: Optional[FrozenSet[Tuple[int, int]]] = None,
+    weights: Optional[ObjectiveWeights] = None,
 ) -> Dict[int, float]:
-    """
-    Computes baseline multi-metric shortest-path cost (distance + congestion +
-    waterlogging + damage + safety) to `target_node` avoiding `blocked_edges`.
-    """
+    """Computes baseline multi-metric shortest-path cost to `target_node`."""
+    w = weights or ObjectiveWeights()
     bset = blocked_edges or frozenset()
-    cache_key = (network.size_target, network.scenario, target_node, bset)
+    cache_key = (network.size_target, network.scenario, target_node, bset, w.cache_key())
     if cache_key in _COST_CACHE:
         return _COST_CACHE[cache_key]
 
@@ -117,7 +117,7 @@ def compute_cost_to_target(
                 safety=e.safety,
                 blocked=e.blocked,
             )
-            nc = c + edge_penalty(e.length_m, m)
+            nc = c + edge_penalty(e.length_m, m, w)
             if nc < cost_map.get(u, float("inf")):
                 cost_map[u] = nc
                 heapq.heappush(pq, (nc, u))
@@ -137,17 +137,13 @@ def _blocked_set_for_state(state: GameState, use_perceived: bool = False) -> Fro
 
 def remaining_road_cost(state: GameState, use_perceived: bool = False) -> float:
     bset = _blocked_set_for_state(state, use_perceived=use_perceived)
-    cost_map = compute_cost_to_target(state.network, state.target_node, bset)
+    cost_map = compute_cost_to_target(state.network, state.target_node, bset, state.weights)
     if state.current_node in cost_map:
         return cost_map[state.current_node]
     return (state.network.haversine(state.current_node, state.target_node) / 1000.0) * 420.0 + 1200.0
 
 
 def _frontier_threat_penalty(state: GameState, use_perceived: bool = False) -> float:
-    """
-    Estimates immediate next-hop road quality at `state.current_node` so that
-    disruptions applied by MIN on frontier edges immediately affect EVAL(s).
-    """
     if state.current_node == state.target_node:
         return 0.0
     u = state.current_node
@@ -156,7 +152,7 @@ def _frontier_threat_penalty(state: GameState, use_perceived: bool = False) -> f
         return 450.0
 
     bset = _blocked_set_for_state(state, use_perceived=use_perceived)
-    cost_map = compute_cost_to_target(state.network, state.target_node, bset)
+    cost_map = compute_cost_to_target(state.network, state.target_node, bset, state.weights)
     best_step_score = float("inf")
     blocked_count = 0
 
@@ -170,7 +166,7 @@ def _frontier_threat_penalty(state: GameState, use_perceived: bool = False) -> f
             v,
             (state.network.haversine(v, state.target_node) / 1000.0) * 420.0 + 1200.0,
         )
-        score = edge_penalty(e.length_m, m) + 3.0 * rem_v
+        score = edge_penalty(e.length_m, m, state.weights) + 3.0 * rem_v
         if not use_perceived and (u, v) in state.spoofed_edges and not state.spoofed_edges[(u, v)].revealed:
             score += 55.0
         if score < best_step_score:
@@ -187,9 +183,6 @@ def evaluate_state(state: GameState, use_perceived: bool = False) -> float:
     """
     Scalar utility EVAL(s) / UTILITY(s, MAX).
     MAX (Coordinator) maximizes this value; MIN (Disruption Agent) minimizes it.
-
-    Higher utility = reached goal, shorter/safer remaining route, lower accumulated
-    congestion/waterlogging/damage, higher road safety, no dead-ends.
     """
     if state.current_node == state.target_node:
         accum = state.perceived_cost_accum if use_perceived else state.true_cost_accum

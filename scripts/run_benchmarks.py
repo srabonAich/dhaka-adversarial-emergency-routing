@@ -2,9 +2,11 @@
 """
 Offline Benchmark Runner & High-Resolution Chart Generator for AI Lab 3.
 
-Runs across all 4 deterministic Dhaka subgraphs (200, 500, 1000, 3000 nodes),
-depths (2, 3, 4), MCTS rollout budgets (50, 100, 200), and environmental scenarios
-(Normal Traffic, Heavy Traffic, Heavy Rainfall) with and without the Disruption Agent.
+Runs reproducible experiments across:
+  - Network sizes: 200, 500, 1000, 3000 nodes (connected Dhaka OSM subgraphs)
+  - Search depths: 2, 3, 4 (Minimax vs Unordered Alpha-Beta vs Ordered Alpha-Beta)
+  - MCTS iteration counts: 50, 100, 200, 500 iterations
+  - Environmental scenarios: Normal Traffic, Heavy Traffic, Heavy Rainfall (Baseline vs Active Disruption)
 
 Generates:
   - outputs/benchmarks/pruning_comparison.png
@@ -12,6 +14,7 @@ Generates:
   - outputs/benchmarks/mcts_rollouts_analysis.png
   - outputs/benchmarks/scenario_adversarial_impact.png
   - outputs/benchmarks/benchmark_summary.csv
+  - outputs/benchmarks/pruning_benchmark.csv
   - outputs/benchmarks/benchmark_summary.json
 """
 
@@ -33,7 +36,7 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
-from src.algorithms import alphabeta_search, mcts_search, minimax_search
+from src.algorithms import alphabeta_search, minimax_search
 from src.game import create_initial_state, run_adversarial_episode
 from src.network import SCENARIOS, SUBGRAPH_SIZES, extract_connected_subgraph
 
@@ -58,12 +61,7 @@ plt.rcParams.update(
 
 
 def _pick_multi_exit_decision_states(sg) -> List[Any]:
-    """
-    Selects 3 representative multi-branch intersection states in `sg` so
-    depth 2/3/4 pruning comparisons are rich and consistent across sizes.
-    """
     s, t, alts = sg.pick_default_mission("Ambulance")
-    # Find up to 3 nodes with >= 2 outgoing edges at varying distances to target
     branch_nodes = [
         n for n in sg.nodes
         if n != t and len(sg.out_neighbors[n]) >= 2 and sg.haversine(n, t) >= 450.0
@@ -77,13 +75,13 @@ def _pick_multi_exit_decision_states(sg) -> List[Any]:
 
 
 def benchmark_pruning() -> pd.DataFrame:
-    """Part 1: Minimax vs Unordered Alpha-Beta vs Move-Ordered Alpha-Beta (d=2,3,4; N=200..3000)."""
     rows: List[Dict[str, Any]] = []
     for sz in SUBGRAPH_SIZES:
         sg = extract_connected_subgraph(sz, "Normal Traffic")
         states = _pick_multi_exit_decision_states(sg)
         for d in (2, 3, 4):
             mm_nodes, ab_u_nodes, ab_o_nodes = [], [], []
+            mm_exp, ab_u_exp, ab_o_exp = [], [], []
             mm_ms, ab_u_ms, ab_o_ms = [], [], []
             ab_u_cutoffs, ab_o_cutoffs = [], []
             for st in states:
@@ -95,6 +93,9 @@ def benchmark_pruning() -> pd.DataFrame:
                 mm_nodes.append(mm.nodes_visited)
                 ab_u_nodes.append(ab_u.nodes_visited)
                 ab_o_nodes.append(ab_o.nodes_visited)
+                mm_exp.append(mm.nodes_expanded)
+                ab_u_exp.append(ab_u.nodes_expanded)
+                ab_o_exp.append(ab_o.nodes_expanded)
                 mm_ms.append(mm.runtime_ms)
                 ab_u_ms.append(ab_u.runtime_ms)
                 ab_o_ms.append(ab_o.runtime_ms)
@@ -113,6 +114,9 @@ def benchmark_pruning() -> pd.DataFrame:
                     "minimax_nodes": round(avg_mm, 1),
                     "ab_unordered_nodes": round(avg_abu, 1),
                     "ab_ordered_nodes": round(avg_abo, 1),
+                    "minimax_expanded": round(float(np.mean(mm_exp)), 1),
+                    "ab_unordered_expanded": round(float(np.mean(ab_u_exp)), 1),
+                    "ab_ordered_expanded": round(float(np.mean(ab_o_exp)), 1),
                     "exact_pruned_unordered": round(avoided_u, 1),
                     "exact_pruned_ordered": round(avoided_o, 1),
                     "pruning_pct_unordered": round((avoided_u / avg_mm * 100.0) if avg_mm else 0.0, 2),
@@ -128,7 +132,6 @@ def benchmark_pruning() -> pd.DataFrame:
 
 
 def benchmark_scalability() -> pd.DataFrame:
-    """Part 2: Full-episode scalability across 200, 500, 1000, 3000 nodes."""
     rows: List[Dict[str, Any]] = []
     for sz in SUBGRAPH_SIZES:
         sg = extract_connected_subgraph(sz, "Normal Traffic")
@@ -160,13 +163,17 @@ def benchmark_scalability() -> pd.DataFrame:
                     "avg_road_safety": ep.avg_road_safety,
                     "true_cost": ep.true_cost,
                     "perceived_cost": ep.perceived_cost,
+                    "final_utility": ep.final_utility,
                     "true_utility": ep.true_utility,
                     "perceived_utility": ep.perceived_utility,
                     "reroute_count": ep.reroute_count,
                     "nodes_visited": ep.total_nodes_visited,
+                    "nodes_expanded": ep.total_nodes_expanded,
                     "nodes_pruned": ep.total_nodes_pruned,
+                    "max_depth_reached": ep.max_depth_reached,
                     "layers_expanded": ep.avg_layers_expanded,
                     "total_rollouts": ep.total_rollouts,
+                    "avg_mcts_reward": ep.avg_mcts_reward,
                     "runtime_ms": ep.total_runtime_ms,
                 }
             )
@@ -174,12 +181,12 @@ def benchmark_scalability() -> pd.DataFrame:
 
 
 def benchmark_mcts_rollouts() -> pd.DataFrame:
-    """Part 3: MCTS sensitivity across 50, 100, 200 rollouts & all 4 network sizes."""
+    """Part 3: MCTS sensitivity across 50, 100, 200, 500 iterations & 200-3000 nodes."""
     rows: List[Dict[str, Any]] = []
     for sz in SUBGRAPH_SIZES:
         sg = extract_connected_subgraph(sz, "Normal Traffic")
         s, t, alts = sg.pick_default_mission("Ambulance")
-        for budget in (50, 100, 200):
+        for budget in (50, 100, 200, 500):
             ep = run_adversarial_episode(
                 sg,
                 s,
@@ -205,13 +212,17 @@ def benchmark_mcts_rollouts() -> pd.DataFrame:
                     "avg_road_safety": ep.avg_road_safety,
                     "true_cost": ep.true_cost,
                     "perceived_cost": ep.perceived_cost,
+                    "final_utility": ep.final_utility,
                     "true_utility": ep.true_utility,
                     "perceived_utility": ep.perceived_utility,
                     "reroute_count": ep.reroute_count,
                     "nodes_visited": ep.total_nodes_visited,
+                    "nodes_expanded": ep.total_nodes_expanded,
                     "nodes_pruned": 0,
+                    "max_depth_reached": ep.max_depth_reached,
                     "layers_expanded": ep.avg_layers_expanded,
                     "total_rollouts": ep.total_rollouts,
+                    "avg_mcts_reward": ep.avg_mcts_reward,
                     "runtime_ms": ep.total_runtime_ms,
                 }
             )
@@ -219,7 +230,6 @@ def benchmark_mcts_rollouts() -> pd.DataFrame:
 
 
 def benchmark_scenarios() -> pd.DataFrame:
-    """Part 4: Normal Traffic, Heavy Traffic, Heavy Rainfall (Baseline vs Active Disruption)."""
     rows: List[Dict[str, Any]] = []
     sz = 500
     for scen in SCENARIOS:
@@ -251,13 +261,17 @@ def benchmark_scenarios() -> pd.DataFrame:
                     "avg_road_safety": ep.avg_road_safety,
                     "true_cost": ep.true_cost,
                     "perceived_cost": ep.perceived_cost,
+                    "final_utility": ep.final_utility,
                     "true_utility": ep.true_utility,
                     "perceived_utility": ep.perceived_utility,
                     "reroute_count": ep.reroute_count,
                     "nodes_visited": ep.total_nodes_visited,
+                    "nodes_expanded": ep.total_nodes_expanded,
                     "nodes_pruned": ep.total_nodes_pruned,
+                    "max_depth_reached": ep.max_depth_reached,
                     "layers_expanded": ep.avg_layers_expanded,
                     "total_rollouts": 0,
+                    "avg_mcts_reward": 0.0,
                     "runtime_ms": ep.total_runtime_ms,
                 }
             )
@@ -269,7 +283,6 @@ def plot_pruning_comparison(df: pd.DataFrame) -> None:
     depths = sorted(df["depth"].unique())
     sizes = sorted(df["network_size"].unique())
 
-    # Panel A: Nodes visited at depth=4 across network sizes
     d4 = df[df["depth"] == 4].sort_values("network_size")
     x = np.arange(len(sizes))
     w = 0.26
@@ -279,40 +292,32 @@ def plot_pruning_comparison(df: pd.DataFrame) -> None:
     axes[0].set_xticks(x)
     axes[0].set_xticklabels([f"{s} nodes" for s in sizes])
     axes[0].set_ylabel("Avg Nodes Visited per Decision (Depth 4)")
-    axes[0].set_title("Minimax vs. Alpha-Beta Nodes Visited (Depth = 4)")
+    axes[0].set_title("Minimax vs. Alpha-Beta Visited Nodes (Depth = 4)")
     axes[0].grid(axis="y")
     axes[0].legend()
 
-    # Panel B: Pruning Efficiency (%) across depths 2, 3, 4 averaged & per size
     colors = ["#38bdf8", "#a78bfa", "#34d399", "#fb7185"]
     for idx, sz in enumerate(sizes):
         sub = df[df["network_size"] == sz].sort_values("depth")
         axes[1].plot(
-            sub["depth"],
-            sub["pruning_pct_ordered"],
-            marker="o",
-            linewidth=2.3,
-            color=colors[idx % len(colors)],
+            sub["depth"], sub["pruning_pct_ordered"],
+            marker="o", linewidth=2.3, color=colors[idx % len(colors)],
             label=f"Ordered AB ({sz} nodes)",
         )
         axes[1].plot(
-            sub["depth"],
-            sub["pruning_pct_unordered"],
-            marker="s",
-            linestyle="--",
-            alpha=0.75,
-            color=colors[idx % len(colors)],
+            sub["depth"], sub["pruning_pct_unordered"],
+            marker="s", linestyle="--", alpha=0.75, color=colors[idx % len(colors)],
             label=f"Unordered AB ({sz} nodes)",
         )
     axes[1].set_xticks(depths)
     axes[1].set_xlabel("Search Depth Limit (d)")
     axes[1].set_ylabel("Exact Nodes Pruned (%)")
     axes[1].set_ylim(0, 100)
-    axes[1].set_title("Alpha-Beta Pruning Efficiency Across Depths & Network Sizes")
+    axes[1].set_title("Alpha-Beta Pruning Efficiency Across Depths & Sizes")
     axes[1].grid(True)
     axes[1].legend(fontsize=8, ncol=2)
 
-    fig.suptitle("Adversarial Search Pruning Benchmark — Dhaka OSM Road Network", fontsize=13, fontweight="bold")
+    fig.suptitle("Minimax vs. Alpha-Beta Pruning — Dhaka OSM Road Network", fontsize=13, fontweight="bold")
     fig.tight_layout()
     fig.savefig(os.path.join(OUT_DIR, "pruning_comparison.png"))
     plt.close(fig)
@@ -324,27 +329,28 @@ def plot_scalability(df: pd.DataFrame) -> None:
     alg_styles = {
         "minimax": ("Minimax (d=3)", "#f87171", "o"),
         "alphabeta": ("Alpha-Beta Ordered (d=3)", "#34d399", "s"),
-        "mcts": ("Adversarial MCTS (100 rollouts)", "#38bdf8", "^"),
+        "mcts": ("Adversarial MCTS (100 iter)", "#38bdf8", "^"),
     }
 
     for alg, (label, color, marker) in alg_styles.items():
         sub = df[df["algorithm"] == alg].sort_values("network_size")
         axes[0].plot(sub["network_size"], sub["runtime_ms"], marker=marker, linewidth=2.4, color=color, label=label)
-        axes[1].plot(sub["network_size"], sub["true_utility"], marker=marker, linewidth=2.4, color=color, label=label)
+        axes[1].plot(sub["network_size"], sub["nodes_expanded"], marker=marker, linewidth=2.4, color=color, label=label)
 
     axes[0].set_xticks(sizes)
     axes[0].set_xlabel("Connected Dhaka Subgraph Size (Nodes)")
-    axes[0].set_ylabel("Total Mission Runtime (ms)")
+    axes[0].set_ylabel("Total Execution Time (ms)")
     axes[0].set_yscale("log")
-    axes[0].set_title("Runtime Scalability Across Network Sizes (Log Scale)")
+    axes[0].set_title("Network Size vs. Execution Time (Log Scale)")
     axes[0].grid(True, which="both")
     axes[0].legend()
 
     axes[1].set_xticks(sizes)
     axes[1].set_xlabel("Connected Dhaka Subgraph Size (Nodes)")
-    axes[1].set_ylabel("Actual Realized Route Utility")
-    axes[1].set_title("Route Utility Across Network Sizes (200–3000 Nodes)")
-    axes[1].grid(True)
+    axes[1].set_ylabel("Expanded Nodes (Log Scale)")
+    axes[1].set_yscale("log")
+    axes[1].set_title("Network Size vs. Node Expansion (200–3000 Nodes)")
+    axes[1].grid(True, which="both")
     axes[1].legend()
 
     fig.suptitle("Scalability Benchmark — Minimax vs. Alpha-Beta vs. MCTS", fontsize=13, fontweight="bold")
@@ -357,18 +363,18 @@ def plot_mcts_rollouts(df: pd.DataFrame) -> None:
     fig, axes = plt.subplots(1, 3, figsize=(16, 5.2), dpi=180)
     sizes = sorted(df["network_size"].unique())
     budgets = sorted(df["depth_or_rollouts"].unique())
-    colors = {50: "#fbbf24", 100: "#38bdf8", 200: "#a78bfa"}
+    colors = {50: "#fbbf24", 100: "#38bdf8", 200: "#a78bfa", 500: "#34d399"}
 
     for b in budgets:
         sub = df[df["depth_or_rollouts"] == b].sort_values("network_size")
-        axes[0].plot(sub["network_size"], sub["true_utility"], marker="o", linewidth=2.2, color=colors[b], label=f"{b} Rollouts")
-        axes[1].plot(sub["network_size"], sub["runtime_ms"], marker="s", linewidth=2.2, color=colors[b], label=f"{b} Rollouts")
-        axes[2].plot(sub["network_size"], sub["layers_expanded"], marker="^", linewidth=2.2, color=colors[b], label=f"{b} Rollouts")
+        axes[0].plot(sub["network_size"], sub["avg_mcts_reward"], marker="o", linewidth=2.2, color=colors[b], label=f"{b} Iter")
+        axes[1].plot(sub["network_size"], sub["runtime_ms"], marker="s", linewidth=2.2, color=colors[b], label=f"{b} Iter")
+        axes[2].plot(sub["network_size"], sub["layers_expanded"], marker="^", linewidth=2.2, color=colors[b], label=f"{b} Iter")
 
     for ax, title, ylabel in [
-        (axes[0], "Route Utility vs. Rollout Budget", "Realized Route Utility"),
-        (axes[1], "MCTS Runtime vs. Rollout Budget", "Total Episode Runtime (ms)"),
-        (axes[2], "MCTS Expansion Layers (Tree Depth)", "Avg Max Tree Depth Expanded"),
+        (axes[0], "MCTS Iterations vs. Avg Reward", "Average Backpropagated Reward"),
+        (axes[1], "MCTS Execution Time vs. Iterations", "Total Runtime (ms)"),
+        (axes[2], "MCTS Search Depth & Expansion Layers", "Avg Max Tree Depth Expanded"),
     ]:
         ax.set_xticks(sizes)
         ax.set_xlabel("Subgraph Nodes")
@@ -377,7 +383,7 @@ def plot_mcts_rollouts(df: pd.DataFrame) -> None:
         ax.grid(True)
         ax.legend()
 
-    fig.suptitle("MCTS Rollout Sensitivity Analysis (50 vs. 100 vs. 200 Rollouts)", fontsize=13, fontweight="bold")
+    fig.suptitle("MCTS Iteration Analysis (50, 100, 200, 500 Iterations)", fontsize=13, fontweight="bold")
     fig.tight_layout()
     fig.savefig(os.path.join(OUT_DIR, "mcts_rollouts_analysis.png"))
     plt.close(fig)
@@ -392,29 +398,25 @@ def plot_scenario_impact(df: pd.DataFrame) -> None:
     base = df[df["adversary_enabled"] == False].set_index("scenario").reindex(scenarios)
     adv = df[df["adversary_enabled"] == True].set_index("scenario").reindex(scenarios)
 
-    # 1. Route Distance
     axes[0, 0].bar(x - w / 2, base["route_distance_m"], width=w, label="No Disruption", color="#38bdf8")
     axes[0, 0].bar(x + w / 2, adv["route_distance_m"], width=w, label="Active Disruption Agent", color="#f87171")
     axes[0, 0].set_title("Route Distance (m): Baseline vs. Active Adversary")
     axes[0, 0].set_ylabel("Distance (meters)")
 
-    # 2. Road Safety Score
     axes[0, 1].bar(x - w / 2, base["avg_road_safety"], width=w, label="No Disruption", color="#34d399")
     axes[0, 1].bar(x + w / 2, adv["avg_road_safety"], width=w, label="Active Disruption Agent", color="#fb923c")
     axes[0, 1].set_title("Average Road Safety Score (0–100)")
     axes[0, 1].set_ylabel("Road Safety Index")
     axes[0, 1].set_ylim(0, 100)
 
-    # 3. Re-routing Count
     axes[1, 0].bar(x - w / 2, base["reroute_count"], width=w, label="No Disruption", color="#60a5fa")
     axes[1, 0].bar(x + w / 2, adv["reroute_count"], width=w, label="Active Disruption Agent", color="#f43f5e")
     axes[1, 0].set_title("Dynamic Re-routing Events Triggered")
     axes[1, 0].set_ylabel("Re-route Count")
 
-    # 4. Perceived vs True Cost under Active Adversary (False Information impact)
-    axes[1, 1].bar(x - w / 2, adv["perceived_cost"], width=w, label="Perceived Cost (Spoofed)", color="#a78bfa")
+    axes[1, 1].bar(x - w / 2, adv["perceived_cost"], width=w, label="Reported/Estimated Cost", color="#a78bfa")
     axes[1, 1].bar(x + w / 2, adv["true_cost"], width=w, label="Actual Realized Cost", color="#fbbf24")
-    axes[1, 1].set_title("False Information Impact: Perceived vs. Realized Cost")
+    axes[1, 1].set_title("False Information Impact: Reported vs. Actual Cost")
     axes[1, 1].set_ylabel("Route Penalty Cost")
 
     for ax in axes.flat:
@@ -442,7 +444,7 @@ def main() -> None:
     df_scale = benchmark_scalability()
     plot_scalability(df_scale)
 
-    print("[3/4] Benchmarking MCTS Rollouts (50, 100, 200)...")
+    print("[3/4] Benchmarking MCTS Iterations (50, 100, 200, 500)...")
     df_mcts = benchmark_mcts_rollouts()
     plot_mcts_rollouts(df_mcts)
 

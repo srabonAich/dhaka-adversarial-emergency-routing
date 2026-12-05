@@ -19,11 +19,12 @@ def minimax_search(state: GameState, depth: int = 3) -> SearchResult:
     """Runs depth-limited Minimax from `state` and returns unified SearchResult."""
     t0 = time.perf_counter()
     nodes_visited = 0
+    nodes_expanded = 0
     max_depth_reached = 0
     root_children: List[Dict[str, Any]] = []
 
     def max_value(s: GameState, ply: int) -> Tuple[float, Optional[GameAction]]:
-        nonlocal nodes_visited, max_depth_reached
+        nonlocal nodes_visited, nodes_expanded, max_depth_reached
         nodes_visited += 1
         if ply > max_depth_reached:
             max_depth_reached = ply
@@ -34,6 +35,7 @@ def minimax_search(state: GameState, depth: int = 3) -> SearchResult:
         actions = s.legal_actions()
         if not actions:
             return evaluate_state(s, use_perceived=False), None
+        nodes_expanded += 1
 
         best_v = float("-inf")
         best_a: Optional[GameAction] = None
@@ -53,7 +55,7 @@ def minimax_search(state: GameState, depth: int = 3) -> SearchResult:
         return best_v, best_a
 
     def min_value(s: GameState, ply: int) -> Tuple[float, Optional[GameAction]]:
-        nonlocal nodes_visited, max_depth_reached
+        nonlocal nodes_visited, nodes_expanded, max_depth_reached
         nodes_visited += 1
         if ply > max_depth_reached:
             max_depth_reached = ply
@@ -64,6 +66,7 @@ def minimax_search(state: GameState, depth: int = 3) -> SearchResult:
         actions = s.legal_actions()
         if not actions:
             return evaluate_state(s, use_perceived=False), None
+        nodes_expanded += 1
 
         best_v = float("inf")
         best_a: Optional[GameAction] = None
@@ -93,6 +96,7 @@ def minimax_search(state: GameState, depth: int = 3) -> SearchResult:
         best_action=best_act,
         value=round(val, 4),
         nodes_visited=nodes_visited,
+        nodes_expanded=nodes_expanded,
         nodes_pruned=0,
         exact_nodes_avoided=0,
         pruning_pct=0.0,

@@ -9,6 +9,7 @@ import {
   Clock,
   Sigma,
   AlertTriangle,
+  GitBranch,
 } from 'lucide-react';
 import { CSPSolution, EmergencyIncident, ResourceCenter } from '../types';
 
@@ -21,6 +22,7 @@ interface HeaderProps {
   isPlaying: boolean;
   animationCompleted: boolean;
   onOpenFormulation: () => void;
+  onOpenTreeSimulator: () => void;
   activeRoadblocksCount: number;
 }
 
@@ -33,6 +35,7 @@ export const Header: React.FC<HeaderProps> = ({
   isPlaying,
   animationCompleted,
   onOpenFormulation,
+  onOpenTreeSimulator,
   activeRoadblocksCount,
 }) => {
   const totalUnitsRequired = incidents.reduce(
@@ -69,6 +72,24 @@ export const Header: React.FC<HeaderProps> = ({
 
       {/* Operational KPI Badges & Formulation Link */}
       <div className="flex items-center gap-2.5">
+        <button
+          onClick={onOpenTreeSimulator}
+          disabled={scale !== 'Small'}
+          title={
+            scale !== 'Small'
+              ? 'Available in Small Scale only'
+              : 'Compare Backtracking vs. Backjumping Search Trees Side-by-Side'
+          }
+          className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow transition ${
+            scale === 'Small'
+              ? 'bg-amber-950/80 hover:bg-amber-900 border border-amber-600/60 text-amber-200 active:scale-95'
+              : 'bg-slate-800/60 border border-slate-700/50 text-slate-500 cursor-not-allowed'
+          }`}
+        >
+          <GitBranch className="w-4 h-4 text-amber-400" />
+          <span>BT vs. CBJ Tree Simulator</span>
+        </button>
+
         <button
           onClick={onOpenFormulation}
           className="px-3 py-1.5 bg-indigo-950/80 hover:bg-indigo-900 border border-indigo-700/60 rounded-lg text-xs font-semibold text-indigo-300 flex items-center gap-1.5 shadow transition active:scale-95"

@@ -15,6 +15,7 @@ class SearchResult:
     best_action: Optional[GameAction]
     value: float
     nodes_visited: int
+    nodes_expanded: int = 0
     nodes_pruned: int = 0
     exact_nodes_avoided: int = 0
     pruning_pct: float = 0.0
@@ -46,7 +47,7 @@ def order_actions(state: GameState, actions: List[GameAction]) -> List[GameActio
 
     if state.to_move == "MAX":
         bset = frozenset(edge for edge, m in state.true_deltas.items() if m.blocked)
-        cost_map = compute_cost_to_target(state.network, state.target_node, bset)
+        cost_map = compute_cost_to_target(state.network, state.target_node, bset, state.weights)
         u = state.current_node
 
         def max_score(act: GameAction) -> float:
@@ -57,7 +58,7 @@ def order_actions(state: GameState, actions: List[GameAction]) -> List[GameActio
             e = state.network.edges[(u, v)]
             m = state.get_true_metrics(u, v)
             rem_v = cost_map.get(v, (state.network.haversine(v, state.target_node) / 1000.0) * 420.0 + 1200.0)
-            return edge_penalty(e.length_m, m) + 3.0 * rem_v
+            return edge_penalty(e.length_m, m, state.weights) + 3.0 * rem_v
 
         return sorted(actions, key=max_score)
 

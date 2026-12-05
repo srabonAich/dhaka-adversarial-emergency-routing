@@ -242,3 +242,75 @@ class AddIncidentRequest(BaseModel):
     lng: float
     title: Optional[str] = None
     required_resources: Optional[Dict[str, int]] = None
+
+# =============================================================================
+# Search Tree Simulator (BT vs. CBJ) Models
+# =============================================================================
+
+class TreeNodeInfo(BaseModel):
+    node_id: str
+    parent_id: Optional[str] = None
+    depth: int
+    var_id: str
+    var_label: str
+    resource_type: str
+    assigned_value: str
+    status: Literal["root", "exploring", "assigned", "dead_end", "solution", "backtracked"] = "exploring"
+    conflict_set: List[str] = []
+    created_at_step: int = 0
+
+class TreeTraceStep(BaseModel):
+    step: int
+    event_type: Literal[
+        "EXPLORE_NODE",
+        "DEAD_END",
+        "CHRONOLOGICAL_BACKTRACK",
+        "CONFLICT_BACKJUMP",
+        "SOLVED",
+        "UNSOLVABLE"
+    ]
+    node_id: Optional[str] = None
+    from_node_id: Optional[str] = None
+    to_node_id: Optional[str] = None
+    var_id: Optional[str] = None
+    assigned_value: Optional[str] = None
+    conflict_with_var: Optional[str] = None
+    conflict_set: List[str] = []
+    skipped_vars: List[str] = []
+    is_wasted: bool = False
+    solution_path_node_ids: List[str] = []
+    message: str
+
+class TreeLevelMeta(BaseModel):
+    depth: int
+    var_id: str
+    var_label: str
+    short_label: str
+    resource_type: str
+    area: str
+
+class TreeRunResult(BaseModel):
+    algorithm: Literal["BT", "CBJ"]
+    solved: bool
+    capped: bool = False
+    nodes_explored: int
+    dead_ends: int
+    backtracks: int
+    backjumps: int
+    levels_skipped: int
+    time_ms: float
+    tree_nodes: List[TreeNodeInfo]
+    trace_steps: List[TreeTraceStep]
+    solution_path_node_ids: List[str] = []
+
+class TreeCompareRequest(BaseModel):
+    mode: Literal["demo", "current_small"] = "demo"
+    incidents: Optional[List[EmergencyIncident]] = None
+
+class TreeCompareResponse(BaseModel):
+    mode: str
+    scenario_title: str
+    scenario_subtitle: str
+    levels: List[TreeLevelMeta]
+    bt_result: TreeRunResult
+    cbj_result: TreeRunResult

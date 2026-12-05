@@ -274,3 +274,85 @@ export type ClickMode =
   | 'escalate'
   | 'constrain_road'
   | 'toggle_center';
+
+// =============================================================================
+// Search Tree Simulator (BT vs. CBJ Visual Comparison) Types
+// =============================================================================
+
+export type TreeNodeStatus =
+  | 'root'
+  | 'exploring'
+  | 'assigned'
+  | 'dead_end'
+  | 'solution'
+  | 'backtracked';
+
+export interface TreeNodeInfo {
+  node_id: string;
+  parent_id: string | null;
+  depth: number;
+  var_id: string;
+  var_label: string;
+  resource_type: string;
+  assigned_value: string;
+  status: TreeNodeStatus;
+  conflict_set: string[];
+  created_at_step: number;
+}
+
+export type TreeTraceEventType =
+  | 'EXPLORE_NODE'
+  | 'DEAD_END'
+  | 'CHRONOLOGICAL_BACKTRACK'
+  | 'CONFLICT_BACKJUMP'
+  | 'SOLVED'
+  | 'UNSOLVABLE';
+
+export interface TreeTraceStep {
+  step: number;
+  event_type: TreeTraceEventType;
+  node_id?: string | null;
+  from_node_id?: string | null;
+  to_node_id?: string | null;
+  var_id?: string | null;
+  assigned_value?: string | null;
+  conflict_with_var?: string | null;
+  conflict_set: string[];
+  skipped_vars: string[];
+  is_wasted: boolean;
+  solution_path_node_ids: string[];
+  message: string;
+}
+
+export interface TreeLevelMeta {
+  depth: number;
+  var_id: string;
+  var_label: string;
+  short_label: string;
+  resource_type: string;
+  area: string;
+}
+
+export interface TreeRunResult {
+  algorithm: 'BT' | 'CBJ';
+  solved: boolean;
+  capped: boolean;
+  nodes_explored: number;
+  dead_ends: number;
+  backtracks: number;
+  backjumps: number;
+  levels_skipped: number;
+  time_ms: number;
+  tree_nodes: TreeNodeInfo[];
+  trace_steps: TreeTraceStep[];
+  solution_path_node_ids: string[];
+}
+
+export interface TreeCompareResponse {
+  mode: string;
+  scenario_title: string;
+  scenario_subtitle: string;
+  levels: TreeLevelMeta[];
+  bt_result: TreeRunResult;
+  cbj_result: TreeRunResult;
+}

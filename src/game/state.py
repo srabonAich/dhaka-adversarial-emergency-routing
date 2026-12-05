@@ -7,6 +7,7 @@ Implements the formal sequential two-player game:
   - ACTIONS(s): Coordinator moves / target-switch vs 5 Disruption Agent actions
   - RESULT(s, a): Lightweight copy-on-write state transition
   - IS_TERMINAL(s)
+  - Configurable ObjectiveWeights & DisruptionConfig
 """
 
 from __future__ import annotations
@@ -23,6 +24,36 @@ DISRUPTION_TYPES = (
     "FALSE_INFO",
     "NO_DISRUPTION",
 )
+
+
+@dataclass(frozen=True)
+class ObjectiveWeights:
+    """Configurable weighted objective parameters (Cost = sum w_i * normalized_metric_i)."""
+    w_distance: float = 1.0
+    w_traffic: float = 1.45
+    w_waterlogging: float = 1.35
+    w_damage: float = 1.15
+    w_safety: float = 1.70
+
+    def cache_key(self) -> Tuple[float, float, float, float, float]:
+        return (
+            round(self.w_distance, 3),
+            round(self.w_traffic, 3),
+            round(self.w_waterlogging, 3),
+            round(self.w_damage, 3),
+            round(self.w_safety, 3),
+        )
+
+
+@dataclass(frozen=True)
+class DisruptionConfig:
+    """Configurable disruption engine parameters for Phase 2 & 5."""
+    mode: str = "MIXED"  # MIXED, RANDOM, CONGESTION_SPIKE, WATERLOGGING_SURGE, ROAD_BLOCK, FALSE_INFO, NO_DISRUPTION
+    traffic_increase_pct: float = 25.0
+    waterlogging_increase_pct: float = 20.0
+    allow_road_block: bool = True
+    allow_false_info: bool = True
+    seed: int = 42
 
 
 @dataclass(frozen=True)
@@ -88,6 +119,8 @@ class GameState:
     true_deltas: Dict[Tuple[int, int], EdgeMetrics]
     perceived_deltas: Dict[Tuple[int, int], EdgeMetrics]
     spoofed_edges: Dict[Tuple[int, int], SpoofRecord]
+    weights: ObjectiveWeights = field(default_factory=ObjectiveWeights)
+    disruption_config: DisruptionConfig = field(default_factory=DisruptionConfig)
     true_cost_accum: float = 0.0
     perceived_cost_accum: float = 0.0
     total_distance_m: float = 0.0
@@ -96,7 +129,6 @@ class GameState:
     reroute_count: int = 0
     target_switches: int = 0
     last_action_desc: str = "INIT"
-    # Outer-loop anti-oscillation: read-only dict during tree search (only replaced in outer loop)
     node_visit_counts: Dict[int, int] = field(default_factory=dict)
     revisit_penalty_accum: float = 0.0
 
@@ -167,6 +199,8 @@ class GameState:
             true_deltas=self.true_deltas if true_deltas is None else true_deltas,
             perceived_deltas=self.perceived_deltas if perceived_deltas is None else perceived_deltas,
             spoofed_edges=self.spoofed_edges if spoofed_edges is None else spoofed_edges,
+            weights=self.weights,
+            disruption_config=self.disruption_config,
             true_cost_accum=self.true_cost_accum if true_cost_accum is None else true_cost_accum,
             perceived_cost_accum=self.perceived_cost_accum if perceived_cost_accum is None else perceived_cost_accum,
             total_distance_m=self.total_distance_m if total_distance_m is None else total_distance_m,
@@ -193,7 +227,6 @@ class GameState:
                 continue
             moves.append(CoordinatorAction(kind="MOVE", next_node=v, target_node=self.target_node))
 
-        # Allow switching to an alternate hospital if current routes look blocked or severely degraded
         if allow_target_switch and self.target_switches == 0 and self.alternate_targets:
             all_blocked_or_severe = (len(moves) == 0) or all(
                 self.get_perceived_metrics(u, m.next_node).congestion >= 85.0
@@ -210,10 +243,11 @@ class GameState:
 
     def disruption_actions(self, max_frontier_edges: int = 2) -> List[DisruptionAction]:
         """
-        Legal actions for MIN (Disruption Agent) targeting upcoming frontier edges.
-        When adversary_enabled is False, returns only NO_DISRUPTION.
+        Legal actions for MIN (Disruption Agent) respecting DisruptionConfig.
+        When adversary_enabled is False or mode == NO_DISRUPTION, returns only NO_DISRUPTION.
         """
-        if not self.adversary_enabled or self.current_node == self.target_node:
+        cfg = self.disruption_config
+        if not self.adversary_enabled or cfg.mode == "NO_DISRUPTION" or self.current_node == self.target_node:
             return [DisruptionAction(kind="NO_DISRUPTION")]
 
         u = self.current_node
@@ -224,7 +258,6 @@ class GameState:
             tm = self.get_true_metrics(u, v)
             if tm.blocked:
                 continue
-            # Prioritize edges leading closer to target
             dist_v = self.network.haversine(v, self.target_node)
             candidates.append((dist_v, (u, v)))
 
@@ -237,64 +270,67 @@ class GameState:
             tm_p = self.get_true_metrics(*primary)
             pm_p = self.get_perceived_metrics(*primary)
 
-            # 1. Complete Road Block (only when at least 2 unblocked exits exist so MAX can re-route)
-            if not tm_p.blocked and len(candidates) >= 2:
-                actions.append(DisruptionAction(kind="ROAD_BLOCK", edge=primary))
+            allow_all = cfg.mode in ("MIXED", "RANDOM")
+            # 1. Complete Road Block (only when >= 2 unblocked exits exist)
+            if (allow_all or cfg.mode == "ROAD_BLOCK") and cfg.allow_road_block:
+                if not tm_p.blocked and len(candidates) >= 2:
+                    actions.append(DisruptionAction(kind="ROAD_BLOCK", edge=primary))
 
-            # 2. Congestion Spike (+25%, capped at 100)
-            actions.append(
-                DisruptionAction(
-                    kind="CONGESTION_SPIKE",
-                    edge=primary,
-                    congestion_delta=25.0,
+            # 2. Traffic Congestion Spike
+            if allow_all or cfg.mode == "CONGESTION_SPIKE":
+                actions.append(
+                    DisruptionAction(
+                        kind="CONGESTION_SPIKE",
+                        edge=primary,
+                        congestion_delta=cfg.traffic_increase_pct,
+                    )
                 )
-            )
 
-            # 3. Waterlogging Surge (+20%, capped at 100)
-            actions.append(
-                DisruptionAction(
-                    kind="WATERLOGGING_SURGE",
-                    edge=primary,
-                    waterlogging_delta=20.0,
+            # 3. Waterlogging Surge
+            if allow_all or cfg.mode == "WATERLOGGING_SURGE":
+                actions.append(
+                    DisruptionAction(
+                        kind="WATERLOGGING_SURGE",
+                        edge=primary,
+                        waterlogging_delta=cfg.waterlogging_increase_pct,
+                    )
                 )
-            )
 
-            # 4. False Information / Spoofing (perceived looks great while true is degraded)
-            spoof_true = EdgeMetrics(
-                congestion=max(tm_p.congestion, 78.0),
-                waterlogging=max(tm_p.waterlogging, 55.0),
-                damage=max(tm_p.damage, 42.0),
-                safety=min(tm_p.safety, 24.0),
-                blocked=False,
-            )
-            spoof_perceived = EdgeMetrics(
-                congestion=min(pm_p.congestion, 16.0),
-                waterlogging=min(pm_p.waterlogging, 5.0),
-                damage=min(pm_p.damage, 5.0),
-                safety=max(pm_p.safety, 92.0),
-                blocked=False,
-            )
-            actions.append(
-                DisruptionAction(
-                    kind="FALSE_INFO",
-                    edge=primary,
-                    spoof_perceived=spoof_perceived,
-                    spoof_true=spoof_true,
+            # 4. False Information / Spoofing
+            if (allow_all or cfg.mode == "FALSE_INFO") and cfg.allow_false_info:
+                spoof_true = EdgeMetrics(
+                    congestion=max(tm_p.congestion, 78.0),
+                    waterlogging=max(tm_p.waterlogging, 55.0),
+                    damage=max(tm_p.damage, 42.0),
+                    safety=min(tm_p.safety, 24.0),
+                    blocked=False,
                 )
-            )
+                spoof_perceived = EdgeMetrics(
+                    congestion=min(pm_p.congestion, 16.0),
+                    waterlogging=min(pm_p.waterlogging, 5.0),
+                    damage=min(pm_p.damage, 5.0),
+                    safety=max(pm_p.safety, 92.0),
+                    blocked=False,
+                )
+                actions.append(
+                    DisruptionAction(
+                        kind="FALSE_INFO",
+                        edge=primary,
+                        spoof_perceived=spoof_perceived,
+                        spoof_true=spoof_true,
+                    )
+                )
 
-            # Also allow secondary edge congestion spike if a second frontier edge exists
-            if len(frontier) > 1:
+            if len(frontier) > 1 and (allow_all or cfg.mode == "CONGESTION_SPIKE"):
                 secondary = frontier[1]
                 actions.append(
                     DisruptionAction(
                         kind="CONGESTION_SPIKE",
                         edge=secondary,
-                        congestion_delta=25.0,
+                        congestion_delta=cfg.traffic_increase_pct,
                     )
                 )
 
-        # 5. No Disruption (always available baseline)
         actions.append(DisruptionAction(kind="NO_DISRUPTION"))
         return actions
 
@@ -314,7 +350,7 @@ class GameState:
 
     def apply_action(self, action: GameAction) -> "GameState":
         """Pure RESULT(s, a) transition using copy-on-write deltas."""
-        from src.game.utility import edge_penalty  # local import avoids circular dependency
+        from src.game.utility import edge_penalty
 
         if isinstance(action, CoordinatorAction):
             if action.kind == "SWITCH_TARGET":
@@ -332,13 +368,12 @@ class GameState:
             tm = self.get_true_metrics(u, v)
             pm = self.get_perceived_metrics(u, v)
 
-            true_step_cost = edge_penalty(e.length_m, tm)
-            perc_step_cost = edge_penalty(e.length_m, pm)
+            true_step_cost = edge_penalty(e.length_m, tm, self.weights)
+            perc_step_cost = edge_penalty(e.length_m, pm, self.weights)
 
             new_perceived = self.perceived_deltas
             new_spoofs = self.spoofed_edges
             if (u, v) in self.spoofed_edges and not self.spoofed_edges[(u, v)].revealed:
-                # Traversal reveals the true road condition
                 new_perceived = dict(self.perceived_deltas)
                 new_perceived[(u, v)] = tm
                 new_spoofs = dict(self.spoofed_edges)
@@ -470,8 +505,12 @@ def create_initial_state(
     alternate_targets: Optional[List[int]] = None,
     vehicle_type: str = "Ambulance",
     adversary_enabled: bool = True,
-    max_steps: int = 120,
+    max_steps: int = 240,
+    weights: Optional[ObjectiveWeights] = None,
+    disruption_config: Optional[DisruptionConfig] = None,
 ) -> GameState:
+    cfg = disruption_config or DisruptionConfig()
+    adv = adversary_enabled and (cfg.mode != "NO_DISRUPTION")
     return GameState(
         network=network,
         current_node=start_node,
@@ -483,8 +522,10 @@ def create_initial_state(
         visited=frozenset({start_node}),
         step_count=0,
         max_steps=max_steps,
-        adversary_enabled=adversary_enabled,
+        adversary_enabled=adv,
         true_deltas={},
         perceived_deltas={},
         spoofed_edges={},
+        weights=weights or ObjectiveWeights(),
+        disruption_config=cfg,
     )

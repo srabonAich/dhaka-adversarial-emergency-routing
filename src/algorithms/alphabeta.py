@@ -25,6 +25,7 @@ def alphabeta_search(
     """Runs depth-limited Alpha-Beta Pruning and returns unified SearchResult."""
     t0 = time.perf_counter()
     nodes_visited = 0
+    nodes_expanded = 0
     prune_cutoffs = 0
     max_depth_reached = 0
     root_children: List[Dict[str, Any]] = []
@@ -35,7 +36,7 @@ def alphabeta_search(
         alpha: float,
         beta: float,
     ) -> Tuple[float, Optional[GameAction]]:
-        nonlocal nodes_visited, prune_cutoffs, max_depth_reached
+        nonlocal nodes_visited, nodes_expanded, prune_cutoffs, max_depth_reached
         nodes_visited += 1
         if ply > max_depth_reached:
             max_depth_reached = ply
@@ -46,6 +47,7 @@ def alphabeta_search(
         actions = s.legal_actions()
         if not actions:
             return evaluate_state(s, use_perceived=False), None
+        nodes_expanded += 1
         if move_ordering:
             actions = order_actions(s, actions)
 
@@ -77,7 +79,7 @@ def alphabeta_search(
         alpha: float,
         beta: float,
     ) -> Tuple[float, Optional[GameAction]]:
-        nonlocal nodes_visited, prune_cutoffs, max_depth_reached
+        nonlocal nodes_visited, nodes_expanded, prune_cutoffs, max_depth_reached
         nodes_visited += 1
         if ply > max_depth_reached:
             max_depth_reached = ply
@@ -88,6 +90,7 @@ def alphabeta_search(
         actions = s.legal_actions()
         if not actions:
             return evaluate_state(s, use_perceived=False), None
+        nodes_expanded += 1
         if move_ordering:
             actions = order_actions(s, actions)
 
@@ -125,6 +128,7 @@ def alphabeta_search(
         best_action=best_act,
         value=round(val, 4),
         nodes_visited=nodes_visited,
+        nodes_expanded=nodes_expanded,
         nodes_pruned=prune_cutoffs,
         exact_nodes_avoided=0,
         pruning_pct=0.0,

@@ -100,7 +100,7 @@ def _select_rollout_action(
                 else net.haversine(v, target)
             )
             revisit = (state.node_visit_counts.get(v, 0) * 1500.0) if state.node_visit_counts else 0.0
-            return edge_penalty(e.length_m, m) + 3.0 * rem + revisit
+            return edge_penalty(e.length_m, m, state.weights) + 3.0 * rem + revisit
 
         return min(actions, key=h_score)
     ordered = order_actions(state, actions)
@@ -134,7 +134,7 @@ def mcts_search(
         )
 
     bset = frozenset(edge for edge, m in state.true_deltas.items() if m.blocked)
-    cost_map = compute_cost_to_target(state.network, state.target_node, bset)
+    cost_map = compute_cost_to_target(state.network, state.target_node, bset, state.weights)
 
     tree_nodes_created = 1
     max_tree_depth = 0
@@ -211,6 +211,7 @@ def mcts_search(
         best_action=best_child.action,
         value=round(best_avg, 4),
         nodes_visited=tree_nodes_created + sim_steps_total,
+        nodes_expanded=max(0, tree_nodes_created - 1),
         nodes_pruned=0,
         exact_nodes_avoided=0,
         pruning_pct=0.0,

@@ -4,6 +4,8 @@ import { ControlPanel } from './components/ControlPanel';
 import { MapViewer } from './components/MapViewer';
 import { CSPInspector } from './components/CSPInspector';
 import { CSPFormulationModal } from './components/CSPFormulationModal';
+import { SearchTreeModal } from './components/SearchTreeModal';
+import { Lab3Workspace } from './components/Lab3Workspace';
 import {
   EmergencyIncident,
   ResourceCenter,
@@ -19,6 +21,9 @@ import {
 } from './types';
 
 export const App: React.FC = () => {
+  // Top-level Lab 2 vs Lab 3 Switcher (sharing the exact same Dhaka road network)
+  const [activeLab, setActiveLab] = useState<'lab2' | 'lab3'>('lab3');
+
   // Scenario State (Fixed 30 Real Centers across all scales)
   const [scale, setScale] = useState<string>('Small');
   const [incidents, setIncidents] = useState<EmergencyIncident[]>([]);
@@ -33,6 +38,7 @@ export const App: React.FC = () => {
   // Formal CSP Formulation Modal State
   const [formulation, setFormulation] = useState<FormulationSnapshot | null>(null);
   const [isFormulationModalOpen, setIsFormulationModalOpen] = useState<boolean>(false);
+  const [isTreeSimulatorOpen, setIsTreeSimulatorOpen] = useState<boolean>(false);
 
   // CSP Solver Configuration (3 Main Algorithms + Consistency + Heuristics)
   const [solveRequest, setSolveRequest] = useState<CSPSolveRequest>({
@@ -100,6 +106,9 @@ export const App: React.FC = () => {
   // Handle Scenario Scale Change (Preserves same 30 Centers, scales capacity)
   const handleScaleChange = async (newScale: string) => {
     setIsPlaying(false);
+    if (newScale !== 'Small') {
+      setIsTreeSimulatorOpen(false);
+    }
     if (timerRef.current) clearTimeout(timerRef.current);
     setSolution(null);
     setCurrentStep(0);
@@ -449,21 +458,65 @@ export const App: React.FC = () => {
 
   return (
     <div className="flex flex-col w-screen h-screen bg-[#0b0f19] text-gray-100 overflow-hidden">
-      {/* Top Header */}
-      <Header
-        scale={scale}
-        incidents={incidents}
-        centers={centers}
-        solution={solution}
-        isSolving={isSolving}
-        isPlaying={isPlaying}
-        animationCompleted={animationCompleted}
-        onOpenFormulation={() => setIsFormulationModalOpen(true)}
-        activeRoadblocksCount={roadblocks.length}
-      />
+      {/* Unified Lab 2 + Lab 3 Switcher Bar */}
+      <div className="h-9 bg-[#070b14] border-b border-gray-800 px-4 flex items-center justify-between text-xs shrink-0">
+        <div className="flex items-center gap-2">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-400">
+            Dhaka Emergency AI Platform
+          </span>
+          <span className="text-gray-600">|</span>
+          <span className="text-[11px] text-gray-400">
+            Shared Dhaka OSMnx Road Network (24,314 Nodes • 60,251 Edges • 30 Real Centers)
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <button
+            onClick={() => setActiveLab('lab2')}
+            className={`px-3 py-1 rounded text-[11px] font-semibold transition ${
+              activeLab === 'lab2'
+                ? 'bg-indigo-600 text-white shadow'
+                : 'bg-gray-800/80 text-gray-300 hover:bg-gray-700'
+            }`}
+          >
+            Lab 2: CSP Resource Allocation
+          </button>
+          <button
+            onClick={() => setActiveLab('lab3')}
+            className={`px-3 py-1 rounded text-[11px] font-semibold transition ${
+              activeLab === 'lab3'
+                ? 'bg-cyan-600 text-white shadow'
+                : 'bg-gray-800/80 text-gray-300 hover:bg-gray-700'
+            }`}
+          >
+            Lab 3: Adversarial Emergency Routing
+          </button>
+        </div>
+      </div>
 
-      {/* Main Full-Screen GIS Map Layout with Left Sidebar and Right Telemetry Drawer */}
-      <div className="flex flex-1 w-full h-[calc(100vh-64px)] relative overflow-hidden">
+      {activeLab === 'lab3' ? (
+        <div className="flex-1 flex flex-col h-[calc(100vh-36px)] overflow-hidden">
+          <Lab3Workspace />
+        </div>
+      ) : (
+        <>
+          {/* Top Header */}
+          <Header
+            scale={scale}
+            incidents={incidents}
+            centers={centers}
+            solution={solution}
+            isSolving={isSolving}
+            isPlaying={isPlaying}
+            animationCompleted={animationCompleted}
+            onOpenFormulation={() => setIsFormulationModalOpen(true)}
+            onOpenTreeSimulator={() => {
+              if (scale === 'Small') setIsTreeSimulatorOpen(true);
+            }}
+            activeRoadblocksCount={roadblocks.length}
+          />
+
+          {/* Main Full-Screen GIS Map Layout with Left Sidebar and Right Telemetry Drawer */}
+          <div className="flex flex-1 w-full h-[calc(100vh-100px)] relative overflow-hidden">
         {/* Left Sidebar Control Panel */}
         <ControlPanel
           scale={scale}
@@ -475,6 +528,9 @@ export const App: React.FC = () => {
           onSolve={handleSolveCSP}
           onReset={handleResetScenario}
           onOpenFormulation={() => setIsFormulationModalOpen(true)}
+          onOpenTreeSimulator={() => {
+            if (scale === 'Small') setIsTreeSimulatorOpen(true);
+          }}
           onClearAllRoadblocks={handleClearAllRoadblocks}
           activeRoadblocksCount={roadblocks.length}
           isSolving={isSolving}
@@ -546,6 +602,16 @@ export const App: React.FC = () => {
         onClose={() => setIsFormulationModalOpen(false)}
         formulation={formulation}
       />
+
+      {/* BT vs. CBJ Search Tree Simulator Modal (Small Scale Only) */}
+      <SearchTreeModal
+        isOpen={isTreeSimulatorOpen}
+        onClose={() => setIsTreeSimulatorOpen(false)}
+        incidents={incidents}
+        scale={scale}
+      />
+        </>
+      )}
     </div>
   );
 };

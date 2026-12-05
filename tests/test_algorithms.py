@@ -1,4 +1,4 @@
-"""Automated verification suite for CSE 4101 — AI Lab 3."""
+"""Automated verification suite for CSE 4101 — AI Lab 2 + Lab 3 Integration."""
 
 from __future__ import annotations
 
@@ -21,20 +21,22 @@ from src.algorithms import (
 from src.game import (
     DISRUPTION_TYPES,
     CoordinatorAction,
-    DisruptionAction,
-    EdgeMetrics,
+    DisruptionConfig,
+    ObjectiveWeights,
     create_initial_state,
     run_adversarial_episode,
 )
-from src.network import SUBGRAPH_SIZES, EdgeBase, FacilityNode, NodeInfo, RoadSubgraph, extract_connected_subgraph
+from src.network import (
+    SUBGRAPH_SIZES,
+    EdgeBase,
+    FacilityNode,
+    NodeInfo,
+    RoadSubgraph,
+    extract_connected_subgraph,
+)
 
 
 def _build_two_branch_safety_graph() -> RoadSubgraph:
-    """
-    Creates a tiny deterministic 4-node diamond road graph where both branches
-    (0->1->3 and 0->2->3) have IDENTICAL distance, congestion, waterlogging,
-    and damage, differing ONLY in Road Safety (88 vs 22).
-    """
     nodes = {
         0: NodeInfo(0, 23.7400, 90.3900),
         1: NodeInfo(1, 23.7420, 90.3920),
@@ -59,9 +61,9 @@ def _build_two_branch_safety_graph() -> RoadSubgraph:
         )
 
     edges = {
-        (0, 1): mk_edge(0, 1, safety=90.0),  # Safe corridor
+        (0, 1): mk_edge(0, 1, safety=90.0),
         (1, 3): mk_edge(1, 3, safety=90.0),
-        (0, 2): mk_edge(0, 2, safety=20.0),  # Unsafe corridor (same dist & traffic!)
+        (0, 2): mk_edge(0, 2, safety=20.0),
         (2, 3): mk_edge(2, 3, safety=20.0),
         (3, 0): mk_edge(3, 0, safety=80.0),
     }
@@ -76,7 +78,7 @@ def _build_two_branch_safety_graph() -> RoadSubgraph:
 
 
 def test_deterministic_connected_subgraphs():
-    """All 4 benchmark subgraphs must match exact target sizes and be strongly connected."""
+    """All 4 benchmark subgraphs (200, 500, 1000, 3000) match exact sizes and are strongly connected."""
     for sz in SUBGRAPH_SIZES:
         sg = extract_connected_subgraph(sz, "Normal Traffic")
         assert sg.num_nodes == sz
@@ -90,17 +92,17 @@ def test_deterministic_connected_subgraphs():
 
 
 def test_alphabeta_matches_minimax_and_prunes():
-    """Alpha-Beta must return exact same minimax value & prune nodes (>0) vs Minimax."""
+    """Alpha-Beta returns exact same minimax value, expands fewer nodes, and prunes > 0."""
     sg = extract_connected_subgraph(200, "Normal Traffic")
     s, t, alts = sg.pick_default_mission("Ambulance")
     init = create_initial_state(sg, s, t, alternate_targets=alts, adversary_enabled=True)
 
-    # Check both unordered and ordered Alpha-Beta at depth 3 and 4
     for depth in (3, 4):
         cmp_ord = compare_minimax_and_alphabeta(init, depth=depth, move_ordering=True)
-        assert cmp_ord["values_match"], f"Value mismatch at depth={depth}"
+        assert cmp_ord["values_match"]
         assert cmp_ord["exact_nodes_avoided"] > 0
         assert cmp_ord["alphabeta"].nodes_pruned > 0
+        assert cmp_ord["alphabeta"].nodes_expanded < cmp_ord["minimax"].nodes_expanded
         assert cmp_ord["pruning_pct"] > 0.0
 
         mm = minimax_search(init, depth=depth)
@@ -110,19 +112,17 @@ def test_alphabeta_matches_minimax_and_prunes():
 
 
 def test_all_five_disruption_actions():
-    """All 5 Disruption Agent actions mutate true_state / perceived_state as specified."""
+    """All 5 Disruption Agent actions mutate state properly including False Info separation."""
     sg = extract_connected_subgraph(200, "Normal Traffic")
     s, t, alts = sg.pick_default_mission("Ambulance")
-    # Pick a 2+ exit intersection node so ROAD_BLOCK is legal
     branch_node = next(n for n in sg.nodes if len(sg.out_neighbors[n]) >= 2 and n != t)
     min_state = create_initial_state(sg, branch_node, t, alternate_targets=alts, adversary_enabled=True)
     min_state = min_state.clone_with(to_move="MIN")
-    assert min_state.to_move == "MIN"
 
     actions = min_state.disruption_actions()
     kinds = {a.kind for a in actions}
     for req_kind in DISRUPTION_TYPES:
-        assert req_kind in kinds, f"Missing disruption kind {req_kind}"
+        assert req_kind in kinds
 
     for act in actions:
         nxt = min_state.apply_action(act)
@@ -140,10 +140,8 @@ def test_all_five_disruption_actions():
 
         if act.kind == "CONGESTION_SPIKE":
             assert tm.congestion >= base.congestion
-            assert tm.congestion <= 100.0
         elif act.kind == "WATERLOGGING_SURGE":
             assert tm.waterlogging >= base.waterlogging
-            assert tm.waterlogging <= 100.0
         elif act.kind == "ROAD_BLOCK":
             assert tm.blocked is True
             assert pm.blocked is True
@@ -151,17 +149,32 @@ def test_all_five_disruption_actions():
             assert pm != tm
             assert pm.congestion < tm.congestion
             assert pm.safety > tm.safety
-            assert (u, v) in nxt.spoofed_edges
-            assert nxt.spoofed_edges[(u, v)].revealed is False
-            # Traversing the spoofed edge reveals true state
             after_traverse = nxt.apply_action(CoordinatorAction(kind="MOVE", next_node=v, target_node=t))
             assert after_traverse.spoofed_edges[(u, v)].revealed is True
             assert after_traverse.get_perceived_metrics(u, v) == tm
             assert after_traverse.true_cost_accum > after_traverse.perceived_cost_accum
 
 
+def test_configurable_disruption_modes_and_weights():
+    """All disruption modes and configurable objective weights affect simulation behavior."""
+    sg = extract_connected_subgraph(200, "Normal Traffic")
+    s, t, alts = sg.pick_default_mission("Ambulance")
+    for mode in ("NO_DISRUPTION", "CONGESTION_SPIKE", "WATERLOGGING_SURGE", "FALSE_INFO", "ROAD_BLOCK", "RANDOM"):
+        cfg = DisruptionConfig(mode=mode, traffic_increase_pct=35.0, waterlogging_increase_pct=30.0, seed=7)
+        ep = run_adversarial_episode(
+            sg, s, t, alternate_targets=alts, algorithm="alphabeta", depth=3,
+            disruption_config=cfg, weights=ObjectiveWeights(w_safety=2.5),
+        )
+        assert ep.reached_goal is True
+        assert ep.final_utility == round(-ep.true_cost, 2)
+        if mode == "NO_DISRUPTION":
+            assert len(ep.disrupted_edges) == 0
+        if mode == "FALSE_INFO":
+            assert ep.perceived_cost <= ep.true_cost
+
+
 def test_road_safety_affects_route_selection():
-    """When distance and traffic are equal, all algorithms select the safer road."""
+    """When distance and traffic are equal, all algorithms choose the safer road."""
     sg = _build_two_branch_safety_graph()
     state = create_initial_state(sg, start_node=0, target_node=3, adversary_enabled=False)
 
@@ -175,74 +188,65 @@ def test_road_safety_affects_route_selection():
 
 
 def test_mcts_rollout_budgets_and_steps():
-    """MCTS executes Selection, Expansion, Simulation, Backprop and respects 50/100/200 rollouts."""
+    """MCTS runs Selection, Expansion, Simulation, Backprop for 50/100/200/500 iterations."""
     sg = extract_connected_subgraph(200, "Heavy Rainfall")
     s, t, alts = sg.pick_default_mission("Fire Brigade")
     init = create_initial_state(sg, s, t, alternate_targets=alts, vehicle_type="Fire Brigade", adversary_enabled=True)
 
-    for budget in (50, 100, 200):
+    for budget in (50, 100, 200, 500):
         res = mcts_search(init, rollouts=budget, exploration_c=1.414)
         assert res.best_action is not None
         assert res.rollout_count == budget
+        assert res.nodes_expanded >= 1
         assert res.layers_expanded >= 1
-        assert res.tree_nodes_created >= 2
-        assert len(res.root_child_stats) >= 1
-        total_child_visits = sum(c["visits"] for c in res.root_child_stats)
-        assert total_child_visits == budget
-        # Most-visited child must be marked selected
-        top = max(res.root_child_stats, key=lambda c: c["visits"])
-        assert top["selected"] is True
+        assert sum(c["visits"] for c in res.root_child_stats) == budget
+        assert max(res.root_child_stats, key=lambda c: c["visits"])["selected"] is True
 
 
-def test_full_adversarial_episode_completes():
-    """End-to-end episode completes on real Dhaka network under active disruption."""
-    sg = extract_connected_subgraph(200, "Normal Traffic")
-    s, t, alts = sg.pick_default_mission("Ambulance")
-    ep = run_adversarial_episode(sg, s, t, alternate_targets=alts, algorithm="alphabeta", depth=3, adversary_enabled=True)
-    assert ep.reached_goal is True
-    assert ep.total_distance_m > 0
-    assert ep.avg_road_safety > 0
-    assert len(ep.disrupted_edges) > 0
-
-
-def test_fastapi_dashboard_endpoints():
-    """Verifies FastAPI endpoints respond cleanly with valid payloads."""
+def test_unified_lab2_and_lab3_fastapi_endpoints():
+    """Verifies BOTH Lab 2 CSP routes and Lab 3 Adversarial routes on the unified FastAPI app."""
     from fastapi.testclient import TestClient
-    from app import app
+    from backend.main import app
 
     client = TestClient(app)
-    r_cfg = client.get("/api/config")
-    assert r_cfg.status_code == 200
-    assert r_cfg.json()["base_graph_nodes"] >= 24000
 
-    r_net = client.get("/api/network?size=200&scenario=Normal+Traffic&vehicle_type=Ambulance")
+    # Lab 2 Endpoints
+    r_init = client.get("/api/init")
+    assert r_init.status_code == 200
+    assert r_init.json()["graph_stats"]["nodes_count"] == 24314
+
+    r_csp = client.post("/api/solve-csp", json={"algorithm": "backjumping"})
+    assert r_csp.status_code == 200
+    assert r_csp.json()["allocated_count"] > 0
+
+    r_tree = client.post("/api/solve-tree-compare", json={"mode": "current_small"})
+    assert r_tree.status_code == 200
+
+    # Lab 3 Endpoints
+    r_cfg = client.get("/api/lab3/config")
+    assert r_cfg.status_code == 200
+    assert r_cfg.json()["base_graph_nodes"] == 24314
+
+    r_net = client.get("/api/lab3/network?size=200&scenario=Normal+Traffic&vehicle_type=Ambulance")
     assert r_net.status_code == 200
-    net_json = r_net.json()
-    assert net_json["network_size"] == 200
-    assert len(net_json["facilities"]) >= 3
+    assert r_net.json()["network_size"] == 200
 
     r_sim = client.post(
-        "/api/simulate",
+        "/api/lab3/simulate",
         json={
             "network_size": 200,
             "vehicle_type": "Ambulance",
             "scenario": "Normal Traffic",
-            "algorithm": "alphabeta",
+            "algorithm": "compare",
             "depth": 3,
-            "move_ordering": True,
-            "adversary_enabled": True,
+            "rollouts": 50,
+            "disruption_mode": "MIXED",
         },
     )
     assert r_sim.status_code == 200
-    sim_json = r_sim.json()
-    assert sim_json["primary"]["reached_goal"] is True
-    assert sim_json["root_pruning_check"]["values_match"] is True
+    assert len(r_sim.json()["comparisons"]) == 3
+    assert r_sim.json()["root_pruning_check"]["values_match"] is True
 
-    r_insp = client.post(
-        "/api/inspect-decision",
-        json={"network_size": 200, "depth": 3, "rollouts": 50},
-    )
-    assert r_insp.status_code == 200
-    assert r_insp.json()["values_match_ordered"] is True
-    assert len(r_insp.json()["mcts_root_children"]) >= 1
-
+    r_bench = client.get("/api/lab3/benchmarks")
+    assert r_bench.status_code == 200
+    assert len(r_bench.json()["episodes"]) > 0

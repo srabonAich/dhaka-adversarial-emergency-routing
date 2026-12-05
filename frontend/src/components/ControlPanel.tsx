@@ -17,6 +17,7 @@ import {
   Zap,
   Repeat,
   Trash2,
+  GitBranch,
 } from 'lucide-react';
 import {
   ClickMode,
@@ -40,6 +41,7 @@ interface ControlPanelProps {
   onSolve: () => void;
   onReset: () => void;
   onOpenFormulation: () => void;
+  onOpenTreeSimulator: () => void;
   onClearAllRoadblocks: () => void;
   activeRoadblocksCount: number;
   isSolving: boolean;
@@ -74,6 +76,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   onSolve,
   onReset,
   onOpenFormulation,
+  onOpenTreeSimulator,
   onClearAllRoadblocks,
   activeRoadblocksCount,
   isSolving,
@@ -549,6 +552,28 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
         >
           <Play className="w-3.5 h-3.5 fill-white" />
           <span>{isSolving ? 'Solving CSP...' : 'Solve CSP & Dispatch'}</span>
+        </button>
+
+        <button
+          onClick={onOpenTreeSimulator}
+          disabled={scale !== 'Small'}
+          title={
+            scale !== 'Small'
+              ? 'Available in Small Scale only'
+              : 'Launch animated side-by-side Search Tree Simulator (Small Scale)'
+          }
+          className={`w-full font-semibold py-1.5 px-3 rounded-lg flex items-center justify-center gap-2 border shadow transition text-xs ${
+            scale === 'Small'
+              ? 'bg-amber-950/60 hover:bg-amber-900/60 text-amber-200 border-amber-600/40'
+              : 'bg-gray-900/60 text-gray-500 border-gray-800 cursor-not-allowed'
+          }`}
+        >
+          <GitBranch className="w-3.5 h-3.5 text-amber-400" />
+          <span>
+            {scale === 'Small'
+              ? 'BT vs. CBJ Tree Simulator (Small Scale)'
+              : 'Tree Simulator (Small Scale Only)'}
+          </span>
         </button>
 
         <button

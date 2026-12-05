@@ -4,25 +4,28 @@ Sequential Two-Player Adversarial Routing Episode Engine.
 Simulates a complete emergency dispatch mission from start_node to target_node
 where at each step:
   1. Coordinator Agent (MAX) selects a move using Minimax, Alpha-Beta, or MCTS.
-     Note: When selecting its move in the real world, the Coordinator perceives
-     only `perceived_state` (so False Information / Spoofing can genuinely lure it).
-  2. Disruption Agent (MIN) selects an adversarial disruption on upcoming frontier
-     edges (or NO_DISRUPTION in baseline mode).
-  3. Re-routing & alternate hospital switching happen dynamically if roads block
-     or degrade severely, logging every event + KPIs.
+     The Coordinator observes `perceived_state`, while route evaluation uses `true_state`.
+  2. Disruption Agent (MIN) applies disruptions according to `DisruptionConfig`
+     (Traffic Congestion, Waterlogging, Road Block, False Information, No Disruption,
+     Random, or Mixed).
+  3. Re-routing, alternate hospital switching, and alternative route extraction
+     are tracked and logged turn-by-turn.
 """
 
 from __future__ import annotations
 
+import heapq
+import random
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from src.game.state import (
     CoordinatorAction,
     DisruptionAction,
-    EdgeMetrics,
+    DisruptionConfig,
     GameState,
+    ObjectiveWeights,
     create_initial_state,
 )
 from src.game.utility import compute_path_to_target_distances, edge_penalty, evaluate_state
@@ -42,6 +45,7 @@ class StepEvent:
     perceived_utility: float = 0.0
     true_utility: float = 0.0
     nodes_visited: int = 0
+    nodes_expanded: int = 0
     nodes_pruned: int = 0
     max_depth_reached: int = 0
     layers_expanded: int = 0
@@ -58,6 +62,7 @@ class EpisodeResult:
     vehicle_type: str
     network_size: int
     adversary_enabled: bool
+    disruption_mode: str
     reached_goal: bool
     start_node: int
     initial_target: int
@@ -66,21 +71,25 @@ class EpisodeResult:
     path_coords: List[List[float]]
     initial_planned_path: List[int]
     initial_planned_coords: List[List[float]]
+    alternative_routes: List[Dict[str, Any]]
     total_distance_m: float
     avg_road_safety: float
     true_cost: float
     perceived_cost: float
-    true_utility: float
+    final_utility: float  # Utility = -ActualCost
+    true_utility: float   # Search EVAL(s) utility
     perceived_utility: float
     reroute_count: int
     target_switches: int
     total_nodes_visited: int
+    total_nodes_expanded: int
     total_nodes_pruned: int
     exact_nodes_avoided: int
     pruning_pct: float
     max_depth_reached: int
     avg_layers_expanded: float
     total_rollouts: int
+    avg_mcts_reward: float
     total_runtime_ms: float
     disrupted_edges: List[Dict[str, Any]] = field(default_factory=list)
     spoofed_edges: List[Dict[str, Any]] = field(default_factory=list)
@@ -88,13 +97,15 @@ class EpisodeResult:
     first_decision_comparison: Optional[Dict[str, Any]] = None
 
 
-def _compute_static_perceived_shortest_path(state: GameState) -> List[int]:
-    """Computes the initial planned path using perceived edge costs (for visual baseline vs reroute)."""
-    import heapq
-
+def _compute_static_perceived_shortest_path(
+    state: GameState,
+    penalized_edges: Optional[Set[Tuple[int, int]]] = None,
+) -> List[int]:
+    """Computes shortest perceived path from current_node to target_node."""
     start = state.current_node
     goal = state.target_node
     net = state.network
+    pen = penalized_edges or set()
     dist: Dict[int, float] = {start: 0.0}
     parent: Dict[int, int] = {}
     pq: List[Tuple[float, int]] = [(0.0, start)]
@@ -108,7 +119,9 @@ def _compute_static_perceived_shortest_path(state: GameState) -> List[int]:
             pm = state.get_perceived_metrics(u, v)
             if pm.blocked:
                 continue
-            w = edge_penalty(net.edges[(u, v)].length_m, pm)
+            w = edge_penalty(net.edges[(u, v)].length_m, pm, state.weights)
+            if (u, v) in pen:
+                w *= 2.8
             nd = d + w
             if nd < dist.get(v, float("inf")):
                 dist[v] = nd
@@ -125,15 +138,43 @@ def _compute_static_perceived_shortest_path(state: GameState) -> List[int]:
     return path
 
 
+def _compute_alternative_routes(
+    network: RoadSubgraph,
+    initial_state: GameState,
+    primary_path: List[int],
+    final_path: List[int],
+) -> List[Dict[str, Any]]:
+    """Extracts up to 2 distinct alternative Dhaka road routes for visualization."""
+    alts: List[Dict[str, Any]] = []
+    seen_paths = {tuple(primary_path), tuple(final_path)}
+    pen_edges: Set[Tuple[int, int]] = set(zip(primary_path, primary_path[1:]))
+    for idx in range(2):
+        alt_nodes = _compute_static_perceived_shortest_path(initial_state, penalized_edges=pen_edges)
+        if len(alt_nodes) >= 2 and tuple(alt_nodes) not in seen_paths:
+            seen_paths.add(tuple(alt_nodes))
+            dist_m = sum(
+                network.edges[(u, v)].length_m
+                for u, v in zip(alt_nodes, alt_nodes[1:])
+                if (u, v) in network.edges
+            )
+            alts.append(
+                {
+                    "label": f"Alternative Route {idx + 1}",
+                    "path": alt_nodes,
+                    "coords": _coords_for_path(network, alt_nodes),
+                    "distance_m": round(dist_m, 2),
+                }
+            )
+            pen_edges.update(zip(alt_nodes, alt_nodes[1:]))
+    return alts
+
+
 def _shortest_path_distance_avoiding(
     state: GameState,
     target: int,
     extra_blocked: Optional[Tuple[int, int]] = None,
     ignore_visited: bool = False,
 ) -> Optional[float]:
-    """Dijkstra distance (meters) in perceived_state to check detour feasibility."""
-    import heapq
-
     if state.current_node == target:
         return 0.0
     blocked_base = state.visited if not ignore_visited else set()
@@ -165,7 +206,6 @@ def _shortest_path_to_goal_exists(
     extra_blocked: Optional[Tuple[int, int]] = None,
     ignore_visited: bool = False,
 ) -> bool:
-    """BFS check in perceived_state to detect blocked/trapped corridors."""
     if state.current_node == target:
         return True
     q = deque([state.current_node])
@@ -187,10 +227,6 @@ def _shortest_path_to_goal_exists(
 
 
 def _to_perceived_search_state(state: GameState) -> GameState:
-    """
-    Creates a search root state reflecting what the Coordinator actually perceives
-    (so unrevealed FALSE_INFO edges appear safe/fast to the Coordinator).
-    """
     return state.clone_with(
         true_deltas=dict(state.perceived_deltas),
         spoofed_edges={
@@ -228,66 +264,71 @@ def run_adversarial_episode(
     *,
     alternate_targets: Optional[List[int]] = None,
     vehicle_type: str = "Ambulance",
-    algorithm: str = "alphabeta",  # "minimax", "alphabeta", "mcts"
+    algorithm: str = "alphabeta",
     depth: int = 3,
     move_ordering: bool = True,
     rollouts: int = 100,
     exploration_c: float = 1.414,
     adversary_enabled: bool = True,
-    adversary_policy: str = "mixed",  # "mixed" (cycles all 5 actions) or "minimax"
+    adversary_policy: str = "mixed",
+    disruption_config: Optional[DisruptionConfig] = None,
+    weights: Optional[ObjectiveWeights] = None,
     max_steps: int = 300,
     seed: int = 42,
 ) -> EpisodeResult:
     """Runs a full multi-step adversarial emergency routing mission."""
-    import random
-
     from src.algorithms.alphabeta import alphabeta_search
     from src.algorithms.mcts import mcts_search
     from src.algorithms.minimax import minimax_search
 
-    rng = random.Random(seed)
+    d_cfg = disruption_config or DisruptionConfig(
+        mode="NO_DISRUPTION" if not adversary_enabled else "MIXED",
+        seed=seed,
+    )
+    eff_adversary = adversary_enabled and (d_cfg.mode != "NO_DISRUPTION")
+    rng = random.Random(d_cfg.seed if disruption_config is not None else seed)
+
     state = create_initial_state(
         network=network,
         start_node=start_node,
         target_node=target_node,
         alternate_targets=alternate_targets,
         vehicle_type=vehicle_type,
-        adversary_enabled=adversary_enabled,
+        adversary_enabled=eff_adversary,
         max_steps=max_steps,
+        weights=weights,
+        disruption_config=d_cfg,
     )
     planned_path = _compute_static_perceived_shortest_path(state)
     current_planned_path = list(planned_path)
-    planned_set = set(zip(planned_path, planned_path[1:]))
 
     events: List[StepEvent] = []
     disrupted_log: Dict[Tuple[int, int], Dict[str, Any]] = {}
     total_nodes_visited = 0
+    total_nodes_expanded = 0
     total_nodes_pruned = 0
     max_depth_seen = 0
     layers_expanded_list: List[int] = []
+    mcts_rewards: List[float] = []
     total_rollouts = 0
     total_runtime_ms = 0.0
-    adversary_cycle = [
-        "FALSE_INFO",
-        "CONGESTION_SPIKE",
-        "NO_DISRUPTION",
-        "ROAD_BLOCK",
-        "WATERLOGGING_SURGE",
-        "NO_DISRUPTION",
-    ]
+
+    adversary_cycle: List[str] = ["CONGESTION_SPIKE", "WATERLOGGING_SURGE", "NO_DISRUPTION"]
+    if d_cfg.allow_false_info:
+        adversary_cycle.insert(0, "FALSE_INFO")
+    if d_cfg.allow_road_block:
+        adversary_cycle.insert(3 if d_cfg.allow_false_info else 2, "ROAD_BLOCK")
+
     adv_idx = 0
     road_blocks_placed = 0
-    max_road_blocks = 1
+    max_road_blocks = 2 if d_cfg.mode == "ROAD_BLOCK" else 1
 
-    # Pre-warm distance cache
     compute_path_to_target_distances(network, target_node)
 
     step_num = 0
     while not state.is_terminal() and step_num < max_steps:
         step_num += 1
         if state.to_move == "MAX":
-            # If current target is blocked off without revisiting prior intersections, allow U-turn first
-            # before switching hospitals, and only switch if truly unreachable even with U-turn.
             if not _shortest_path_to_goal_exists(state, state.target_node, ignore_visited=False):
                 if _shortest_path_to_goal_exists(state, state.target_node, ignore_visited=True) and len(state.visited) > 1:
                     state = state.clone_with(
@@ -305,7 +346,7 @@ def run_adversarial_episode(
                             to_node=state.current_node,
                             perceived_utility=evaluate_state(state, use_perceived=True),
                             true_utility=evaluate_state(state, use_perceived=False),
-                            details=f"Corridor blocked ahead at node {state.current_node}; ambulance turned around to re-route.",
+                            details=f"Corridor blocked ahead at node {state.current_node}; vehicle turned around to re-route.",
                         )
                     )
                     continue
@@ -316,7 +357,6 @@ def run_adversarial_episode(
                         state = state.apply_action(
                             CoordinatorAction(kind="SWITCH_TARGET", next_node=state.current_node, target_node=alt)
                         )
-                        # Keep visited minimal after switching hospitals
                         state = state.clone_with(visited=frozenset({state.current_node}), to_move="MAX")
                         current_planned_path = _compute_static_perceived_shortest_path(state)
                         events.append(
@@ -329,7 +369,7 @@ def run_adversarial_episode(
                                 to_node=state.current_node,
                                 perceived_utility=evaluate_state(state, use_perceived=True),
                                 true_utility=evaluate_state(state, use_perceived=False),
-                                details=f"Current hospital unreachable; dynamically switched to alternate facility node {alt}.",
+                                details=f"Current hospital unreachable; switched to alternate facility node {alt}.",
                             )
                         )
                         switched = True
@@ -338,7 +378,6 @@ def run_adversarial_episode(
                     continue
                 break
 
-            # Also if immediate outgoing edges are all blocked/visited in outer loop, allow U-turn re-route
             if len(state.coordinator_actions()) == 0 and len(state.visited) > 1:
                 state = state.clone_with(
                     visited=frozenset({state.current_node}),
@@ -360,10 +399,12 @@ def run_adversarial_episode(
                     exploration_c=exploration_c,
                     rng=rng,
                 )
+                mcts_rewards.append(res.value)
             else:
                 raise ValueError(f"Unknown algorithm '{algorithm}'")
 
             total_nodes_visited += res.nodes_visited
+            total_nodes_expanded += res.nodes_expanded
             total_nodes_pruned += res.nodes_pruned
             max_depth_seen = max(max_depth_seen, res.max_depth_reached)
             if res.layers_expanded > 0:
@@ -376,7 +417,6 @@ def run_adversarial_episode(
                 break
 
             u = state.current_node
-            # Check if vehicle diverged from its current dynamically planned route
             expected_next = None
             if len(current_planned_path) >= 2 and current_planned_path[0] == u:
                 expected_next = current_planned_path[1]
@@ -388,7 +428,6 @@ def run_adversarial_episode(
                 and action.next_node != expected_next
             )
             state = state.apply_action(action)
-            # Track real-world node visit counts to prevent multi-turn orbital loops after U-turn reroutes
             if action.kind == "MOVE":
                 vc = dict(state.node_visit_counts)
                 vc[state.current_node] = vc.get(state.current_node, 0) + 1
@@ -424,6 +463,7 @@ def run_adversarial_episode(
                     perceived_utility=evaluate_state(state, use_perceived=True),
                     true_utility=evaluate_state(state, use_perceived=False),
                     nodes_visited=res.nodes_visited,
+                    nodes_expanded=res.nodes_expanded,
                     nodes_pruned=res.nodes_pruned,
                     max_depth_reached=res.max_depth_reached,
                     layers_expanded=res.layers_expanded,
@@ -441,18 +481,52 @@ def run_adversarial_episode(
             # MIN (Disruption Agent) turn
             legal_disruptions = state.disruption_actions()
             chosen: Optional[DisruptionAction] = None
-            if not adversary_enabled or len(legal_disruptions) == 1:
-                chosen = legal_disruptions[0]
+            if not eff_adversary or d_cfg.mode == "NO_DISRUPTION" or len(legal_disruptions) == 1:
+                chosen = DisruptionAction(kind="NO_DISRUPTION")
+            elif d_cfg.mode == "RANDOM":
+                # Pick randomly from legal disruption actions, checking road-block safety
+                pool = list(legal_disruptions)
+                rng.shuffle(pool)
+                for cand in pool:
+                    if cand.kind == "ROAD_BLOCK":
+                        u = state.current_node
+                        unvisited_out = [
+                            v for v in network.out_neighbors.get(u, ())
+                            if v not in state.visited and not state.get_true_metrics(u, v).blocked
+                        ]
+                        base_d = _shortest_path_distance_avoiding(state, state.target_node)
+                        detour_d = _shortest_path_distance_avoiding(state, state.target_node, extra_blocked=cand.edge) if cand.edge else None
+                        if not (road_blocks_placed < max_road_blocks and len(unvisited_out) >= 2 and base_d and detour_d and (detour_d - base_d) <= 450.0):
+                            continue
+                        road_blocks_placed += 1
+                    chosen = cand
+                    break
+            elif d_cfg.mode in ("CONGESTION_SPIKE", "WATERLOGGING_SURGE", "FALSE_INFO", "ROAD_BLOCK"):
+                matching = [a for a in legal_disruptions if isinstance(a, DisruptionAction) and a.kind == d_cfg.mode]
+                if d_cfg.mode == "ROAD_BLOCK" and matching:
+                    cand = matching[0]
+                    u = state.current_node
+                    unvisited_out = [
+                        v for v in network.out_neighbors.get(u, ())
+                        if v not in state.visited and not state.get_true_metrics(u, v).blocked
+                    ]
+                    base_d = _shortest_path_distance_avoiding(state, state.target_node)
+                    detour_d = _shortest_path_distance_avoiding(state, state.target_node, extra_blocked=cand.edge) if cand.edge else None
+                    if road_blocks_placed < max_road_blocks and len(unvisited_out) >= 2 and base_d and detour_d and (detour_d - base_d) <= 450.0:
+                        road_blocks_placed += 1
+                        chosen = cand
+                    else:
+                        chosen = DisruptionAction(kind="NO_DISRUPTION")
+                else:
+                    chosen = matching[0] if matching else DisruptionAction(kind="NO_DISRUPTION")
             elif adversary_policy == "minimax":
                 res_min = alphabeta_search(state, depth=min(2, depth), move_ordering=True)
                 chosen = res_min.best_action if isinstance(res_min.best_action, DisruptionAction) else legal_disruptions[0]
             else:
-                # Cycle through all 5 disruption types for rich, realistic adversarial stress testing
                 desired_kind = adversary_cycle[adv_idx % len(adversary_cycle)]
                 adv_idx += 1
                 matching = [a for a in legal_disruptions if isinstance(a, DisruptionAction) and a.kind == desired_kind]
                 if matching:
-                    # Only block road if under block cap and a reasonable local detour (< +1200m) still exists
                     if desired_kind == "ROAD_BLOCK":
                         cand = matching[0]
                         u = state.current_node
@@ -461,11 +535,7 @@ def run_adversarial_episode(
                             if v not in state.visited and not state.get_true_metrics(u, v).blocked
                         ]
                         base_d = _shortest_path_distance_avoiding(state, state.target_node)
-                        detour_d = (
-                            _shortest_path_distance_avoiding(state, state.target_node, extra_blocked=cand.edge)
-                            if cand.edge is not None
-                            else None
-                        )
+                        detour_d = _shortest_path_distance_avoiding(state, state.target_node, extra_blocked=cand.edge) if cand.edge else None
                         keeps_reachable = (
                             road_blocks_placed < max_road_blocks
                             and len(unvisited_out) >= 2
@@ -548,13 +618,20 @@ def run_adversarial_episode(
         if layers_expanded_list
         else float(max_depth_seen)
     )
+    avg_mcts_rew = (sum(mcts_rewards) / len(mcts_rewards)) if mcts_rewards else 0.0
+
+    init_state_for_alts = create_initial_state(
+        network, start_node, target_node, weights=weights, adversary_enabled=False
+    )
+    alt_routes = _compute_alternative_routes(network, init_state_for_alts, planned_path, list(state.path))
 
     return EpisodeResult(
         algorithm=algorithm,
         scenario=network.scenario,
         vehicle_type=vehicle_type,
         network_size=network.num_nodes,
-        adversary_enabled=adversary_enabled,
+        adversary_enabled=eff_adversary,
+        disruption_mode=d_cfg.mode,
         reached_goal=(state.current_node == state.target_node),
         start_node=start_node,
         initial_target=target_node,
@@ -563,21 +640,25 @@ def run_adversarial_episode(
         path_coords=_coords_for_path(network, list(state.path)),
         initial_planned_path=planned_path,
         initial_planned_coords=_coords_for_path(network, planned_path),
+        alternative_routes=alt_routes,
         total_distance_m=round(state.total_distance_m, 2),
         avg_road_safety=round(avg_safety, 2),
         true_cost=round(state.true_cost_accum, 2),
         perceived_cost=round(state.perceived_cost_accum, 2),
+        final_utility=round(-state.true_cost_accum, 2),
         true_utility=evaluate_state(state, use_perceived=False),
         perceived_utility=evaluate_state(state, use_perceived=True),
         reroute_count=state.reroute_count,
         target_switches=state.target_switches,
         total_nodes_visited=total_nodes_visited,
+        total_nodes_expanded=total_nodes_expanded,
         total_nodes_pruned=total_nodes_pruned,
         exact_nodes_avoided=0,
         pruning_pct=0.0,
         max_depth_reached=max_depth_seen,
         avg_layers_expanded=round(avg_layers, 2),
         total_rollouts=total_rollouts,
+        avg_mcts_reward=round(avg_mcts_rew, 4),
         total_runtime_ms=round(total_runtime_ms, 2),
         disrupted_edges=list(disrupted_log.values()),
         spoofed_edges=spoof_list,

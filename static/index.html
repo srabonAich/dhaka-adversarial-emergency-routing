@@ -1,0 +1,648 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CSE 4101 AI Lab 3 — Adversarial Emergency Routing in Dhaka</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    body { background: #0b1120; color: #e2e8f0; font-family: Inter, system-ui, sans-serif; }
+    .leaflet-container { background: #0f172a; border-radius: 0.75rem; }
+    .tab-btn.active { background: #0284c7; color: #fff; border-color: #38bdf8; }
+    ::-webkit-scrollbar { width: 7px; height: 7px; }
+    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 4px; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+  <!-- Header -->
+  <header class="border-b border-slate-800 bg-slate-900/90 backdrop-blur px-6 py-3 flex flex-wrap items-center justify-between gap-4">
+    <div>
+      <div class="flex items-center gap-2">
+        <span class="px-2 py-0.5 text-xs font-bold rounded bg-sky-500/20 text-sky-300 border border-sky-500/30">CSE 4101 • AI LAB 3</span>
+        <h1 class="text-lg font-bold tracking-tight text-white">Adversarial Emergency Vehicle Routing in Dhaka</h1>
+      </div>
+      <p class="text-xs text-slate-400 mt-0.5" id="baseGraphBanner">
+        Loading Lab 2 Dhaka OSMnx Road Network & Emergency Facilities...
+      </p>
+    </div>
+
+    <nav class="flex items-center gap-2">
+      <button onclick="switchTab('tab1')" id="btn-tab1" class="tab-btn active px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-700 transition">
+        1. Live Adversarial Simulation
+      </button>
+      <button onclick="switchTab('tab2')" id="btn-tab2" class="tab-btn px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-700 bg-slate-800/70 text-slate-300 hover:bg-slate-800 transition">
+        2. Algorithm & Tree Inspector
+      </button>
+      <button onclick="switchTab('tab3')" id="btn-tab3" class="tab-btn px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-700 bg-slate-800/70 text-slate-300 hover:bg-slate-800 transition">
+        3. Benchmark Gallery (200–3000 Nodes)
+      </button>
+    </nav>
+  </header>
+
+  <!-- TAB 1: LIVE ADVERSARIAL SIMULATION -->
+  <main id="tab1" class="flex-1 p-4 grid grid-cols-1 lg:grid-cols-12 gap-4">
+    <!-- Left Controls -->
+    <section class="lg:col-span-3 bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col gap-3 max-h-[calc(100vh-110px)] overflow-y-auto">
+      <h2 class="text-sm font-bold text-sky-400 uppercase tracking-wider">Mission Configuration</h2>
+
+      <div>
+        <label class="block text-xs text-slate-400 mb-1">Subgraph Size (Dhaka OSM SCC)</label>
+        <select id="networkSize" onchange="loadNetwork()" class="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-sm">
+          <option value="200">200 nodes (Fast Demo)</option>
+          <option value="500" selected>500 nodes (Default)</option>
+          <option value="1000">1000 nodes (District)</option>
+          <option value="3000">3000 nodes (Metro Scale)</option>
+        </select>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Vehicle Type</label>
+          <select id="vehicleType" onchange="loadNetwork()" class="w-full bg-slate-800 border border-slate-700 rounded-lg px-2 py-1.5 text-sm">
+            <option value="Ambulance">Ambulance</option>
+            <option value="Fire Brigade">Fire Brigade</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Environment</label>
+          <select id="scenario" onchange="loadNetwork()" class="w-full bg-slate-800 border border-slate-700 rounded-lg px-2 py-1.5 text-sm">
+            <option value="Normal Traffic">Normal Traffic</option>
+            <option value="Heavy Traffic">Heavy Traffic</option>
+            <option value="Heavy Rainfall">Heavy Rainfall</option>
+          </select>
+        </div>
+      </div>
+
+      <div>
+        <label class="block text-xs text-slate-400 mb-1">Start Node</label>
+        <select id="startNode" class="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs"></select>
+      </div>
+
+      <div>
+        <label class="block text-xs text-slate-400 mb-1">Destination Hospital / Target</label>
+        <select id="targetNode" class="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs"></select>
+      </div>
+
+      <div>
+        <label class="block text-xs text-slate-400 mb-1">Adversarial Algorithm</label>
+        <select id="algorithm" onchange="toggleAlgoParams()" class="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-sm">
+          <option value="alphabeta" selected>Alpha-Beta Pruning</option>
+          <option value="minimax">Minimax (Exhaustive)</option>
+          <option value="mcts">MCTS (Two-Player Adversarial)</option>
+          <option value="compare">Side-by-Side (All 3)</option>
+        </select>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <div id="depthBox">
+          <label class="block text-xs text-slate-400 mb-1">Search Depth (d)</label>
+          <select id="searchDepth" class="w-full bg-slate-800 border border-slate-700 rounded-lg px-2 py-1.5 text-sm">
+            <option value="2">d = 2</option>
+            <option value="3" selected>d = 3</option>
+            <option value="4">d = 4</option>
+          </select>
+        </div>
+        <div id="rolloutBox">
+          <label class="block text-xs text-slate-400 mb-1">MCTS Rollouts</label>
+          <select id="mctsRollouts" class="w-full bg-slate-800 border border-slate-700 rounded-lg px-2 py-1.5 text-sm">
+            <option value="50">50</option>
+            <option value="100" selected>100</option>
+            <option value="200">200</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="flex items-center justify-between pt-1">
+        <label class="text-xs text-slate-300 flex items-center gap-2 cursor-pointer">
+          <input type="checkbox" id="moveOrdering" checked class="rounded bg-slate-800 border-slate-600 text-sky-500" />
+          Move Ordering (Alpha-Beta)
+        </label>
+      </div>
+
+      <div class="flex items-center justify-between">
+        <label class="text-xs text-slate-300 flex items-center gap-2 cursor-pointer">
+          <input type="checkbox" id="adversaryEnabled" checked class="rounded bg-slate-800 border-slate-600 text-rose-500" />
+          Active Disruption Agent (5 Actions)
+        </label>
+      </div>
+
+      <button onclick="runSimulation()" id="runBtn" class="mt-2 w-full bg-sky-600 hover:bg-sky-500 text-white font-semibold py-2.5 rounded-lg text-sm shadow-lg shadow-sky-900/40 transition">
+        Run Adversarial Dispatch
+      </button>
+
+      <!-- Map Legend -->
+      <div class="mt-2 pt-3 border-t border-slate-800 text-xs space-y-1.5 text-slate-400">
+        <div class="font-semibold text-slate-300">Map Legend</div>
+        <div class="flex items-center gap-2"><span class="w-4 h-1 bg-sky-400 inline-block"></span> Initial Planned Route (Perceived)</div>
+        <div class="flex items-center gap-2"><span class="w-4 h-1 bg-emerald-400 inline-block"></span> Actual Traversed / Re-routed Path</div>
+        <div class="flex items-center gap-2"><span class="w-4 h-1 bg-rose-500 inline-block"></span> Blocked Road (MIN Action)</div>
+        <div class="flex items-center gap-2"><span class="w-4 h-1 bg-amber-400 inline-block"></span> Congestion / Waterlogging Spike</div>
+        <div class="flex items-center gap-2"><span class="w-4 h-1 bg-fuchsia-400 inline-block"></span> False Info / Spoofed Edge</div>
+      </div>
+    </section>
+
+    <!-- Center Map & KPIs -->
+    <section class="lg:col-span-6 flex flex-col gap-3">
+      <!-- KPI Row -->
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5" id="kpiGrid">
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-3">
+          <div class="text-[11px] text-slate-400">Nodes Visited / Pruned</div>
+          <div class="text-base font-bold text-white mt-0.5" id="kpiNodes">—</div>
+          <div class="text-[11px] text-emerald-400" id="kpiPrunePct">Run simulation</div>
+        </div>
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-3">
+          <div class="text-[11px] text-slate-400">Depth / MCTS Layers</div>
+          <div class="text-base font-bold text-white mt-0.5" id="kpiDepth">—</div>
+          <div class="text-[11px] text-sky-400" id="kpiRollouts">Rollouts: —</div>
+        </div>
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-3">
+          <div class="text-[11px] text-slate-400">Distance & Road Safety</div>
+          <div class="text-base font-bold text-white mt-0.5" id="kpiDist">—</div>
+          <div class="text-[11px] text-amber-300" id="kpiSafety">Safety: —</div>
+        </div>
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-3">
+          <div class="text-[11px] text-slate-400">Perceived vs. Actual Utility</div>
+          <div class="text-base font-bold text-white mt-0.5" id="kpiUtil">—</div>
+          <div class="text-[11px] text-rose-400" id="kpiRuntime">Runtime: —</div>
+        </div>
+      </div>
+
+      <!-- Map -->
+      <div class="relative flex-1 min-h-[470px] bg-slate-900 border border-slate-800 rounded-xl p-1.5">
+        <div id="map" class="w-full h-full min-h-[460px]"></div>
+      </div>
+
+      <!-- Side-by-Side Comparison Strip (shown when Compare All 3 is used) -->
+      <div id="compareStrip" class="hidden bg-slate-900 border border-slate-800 rounded-xl p-3 overflow-x-auto">
+        <div class="text-xs font-bold text-sky-400 uppercase mb-2">Side-by-Side Episode Comparison</div>
+        <table class="w-full text-xs text-left">
+          <thead class="text-slate-400 border-b border-slate-800">
+            <tr>
+              <th class="py-1.5 pr-3">Algorithm</th>
+              <th class="py-1.5 pr-3">Goal</th>
+              <th class="py-1.5 pr-3">Distance (m)</th>
+              <th class="py-1.5 pr-3">Road Safety</th>
+              <th class="py-1.5 pr-3">Re-routes</th>
+              <th class="py-1.5 pr-3">Nodes Visited</th>
+              <th class="py-1.5 pr-3">True Utility</th>
+              <th class="py-1.5">Runtime (ms)</th>
+            </tr>
+          </thead>
+          <tbody id="compareStripBody" class="divide-y divide-slate-800"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Right Adversarial Event Log -->
+    <section class="lg:col-span-3 bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col max-h-[calc(100vh-110px)]">
+      <div class="flex items-center justify-between mb-2">
+        <h2 class="text-sm font-bold text-rose-400 uppercase tracking-wider">Adversarial Event Log</h2>
+        <span id="eventCountBadge" class="text-[11px] px-2 py-0.5 rounded bg-slate-800 text-slate-300">0 steps</span>
+      </div>
+      <p class="text-[11px] text-slate-400 mb-3">Turn-by-turn trace: Coordinator (MAX) → Disruption Agent (MIN) → Re-routing.</p>
+      <div id="eventLog" class="flex-1 overflow-y-auto space-y-2 pr-1 text-xs">
+        <div class="text-slate-500 italic">Click "Run Adversarial Dispatch" to start simulation.</div>
+      </div>
+    </section>
+  </main>
+
+  <!-- TAB 2: ALGORITHM COMPARISON & GAME TREE INSPECTOR -->
+  <section id="tab2" class="hidden flex-1 p-6 max-w-7xl mx-auto w-full space-y-5">
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
+      <div>
+        <h2 class="text-base font-bold text-white">Single-State Decision Equivalence & Game Tree Inspector</h2>
+        <p class="text-xs text-slate-400">Runs Minimax, Unordered Alpha-Beta, Move-Ordered Alpha-Beta, and MCTS on the exact same root game state.</p>
+      </div>
+      <div class="flex items-center gap-3">
+        <button onclick="runDecisionInspector()" id="inspectBtn" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-lg transition">
+          Inspect Current Root Decision
+        </button>
+      </div>
+    </div>
+
+    <div id="equivBanner" class="hidden rounded-xl border p-3 text-xs font-medium"></div>
+
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 overflow-x-auto">
+      <h3 class="text-sm font-bold text-sky-400 mb-3">Algorithm Comparison Table (Exact Same State)</h3>
+      <table class="w-full text-xs text-left">
+        <thead class="text-slate-400 border-b border-slate-800">
+          <tr>
+            <th class="py-2 pr-4">Algorithm</th>
+            <th class="py-2 pr-4">Chosen Move</th>
+            <th class="py-2 pr-4">Value / Reward</th>
+            <th class="py-2 pr-4">Nodes Visited</th>
+            <th class="py-2 pr-4">Cutoff Events</th>
+            <th class="py-2 pr-4">Exact Nodes Pruned</th>
+            <th class="py-2 pr-4">Pruning %</th>
+            <th class="py-2 pr-4">Depth / Layers</th>
+            <th class="py-2">Runtime (ms)</th>
+          </tr>
+        </thead>
+        <tbody id="inspectorTableBody" class="divide-y divide-slate-800">
+          <tr><td colspan="9" class="py-4 text-slate-500 italic">Click "Inspect Current Root Decision" to compare algorithms.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 overflow-x-auto">
+        <h3 class="text-sm font-bold text-amber-400 mb-3">MCTS Root Child Statistics (UCB1 & Visit Selection)</h3>
+        <table class="w-full text-xs text-left">
+          <thead class="text-slate-400 border-b border-slate-800">
+            <tr>
+              <th class="py-1.5 pr-3">Action</th>
+              <th class="py-1.5 pr-3">Visits (n)</th>
+              <th class="py-1.5 pr-3">Total Reward (t)</th>
+              <th class="py-1.5 pr-3">Avg Reward</th>
+              <th class="py-1.5 pr-3">UCB1</th>
+              <th class="py-1.5">Selected</th>
+            </tr>
+          </thead>
+          <tbody id="mctsChildrenBody" class="divide-y divide-slate-800"></tbody>
+        </table>
+      </div>
+
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 overflow-x-auto">
+        <h3 class="text-sm font-bold text-emerald-400 mb-3">Minimax Root Action Values</h3>
+        <table class="w-full text-xs text-left">
+          <thead class="text-slate-400 border-b border-slate-800">
+            <tr>
+              <th class="py-1.5 pr-3">Action</th>
+              <th class="py-1.5 pr-3">Player</th>
+              <th class="py-1.5">Minimax Value</th>
+            </tr>
+          </thead>
+          <tbody id="minimaxChildrenBody" class="divide-y divide-slate-800"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: PRE-GENERATED BENCHMARK GALLERY -->
+  <section id="tab3" class="hidden flex-1 p-6 max-w-7xl mx-auto w-full space-y-6">
+    <div class="flex flex-wrap items-center justify-between gap-4 bg-slate-900 border border-slate-800 rounded-xl p-4">
+      <div>
+        <h2 class="text-base font-bold text-white">Pre-Generated Offline Benchmark Gallery (200–3000 Nodes)</h2>
+        <p class="text-xs text-slate-400">Loaded directly from <code>outputs/benchmarks/</code> — zero live wait during evaluation.</p>
+      </div>
+      <button onclick="loadBenchmarks()" class="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg text-xs font-semibold">
+        Refresh Charts & CSV
+      </button>
+    </div>
+
+    <div id="chartsGrid" class="grid grid-cols-1 lg:grid-cols-2 gap-5"></div>
+
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 overflow-x-auto">
+      <h3 class="text-sm font-bold text-sky-400 mb-3">Consolidated Episode Benchmark Summary (benchmark_summary.csv)</h3>
+      <table class="w-full text-xs text-left">
+        <thead class="text-slate-400 border-b border-slate-800">
+          <tr>
+            <th class="py-2 pr-3">Group</th>
+            <th class="py-2 pr-3">Nodes</th>
+            <th class="py-2 pr-3">Scenario</th>
+            <th class="py-2 pr-3">Adversary</th>
+            <th class="py-2 pr-3">Algorithm</th>
+            <th class="py-2 pr-3">Goal</th>
+            <th class="py-2 pr-3">Distance (m)</th>
+            <th class="py-2 pr-3">Safety</th>
+            <th class="py-2 pr-3">Re-routes</th>
+            <th class="py-2 pr-3">Perceived Cost</th>
+            <th class="py-2 pr-3">True Cost</th>
+            <th class="py-2">Runtime (ms)</th>
+          </tr>
+        </thead>
+        <tbody id="benchmarkTableBody" class="divide-y divide-slate-800"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <script>
+    let map = null;
+    let roadLayer = L.layerGroup();
+    let facilityLayer = L.layerGroup();
+    let routeLayer = L.layerGroup();
+    let disruptionLayer = L.layerGroup();
+    let currentNetworkData = null;
+
+    function switchTab(tabId) {
+      ['tab1', 'tab2', 'tab3'].forEach(id => {
+        document.getElementById(id).classList.toggle('hidden', id !== tabId);
+        const btn = document.getElementById('btn-' + id);
+        if (id === tabId) {
+          btn.classList.add('active');
+          btn.classList.remove('bg-slate-800/70', 'text-slate-300');
+        } else {
+          btn.classList.remove('active');
+          btn.classList.add('bg-slate-800/70', 'text-slate-300');
+        }
+      });
+      if (tabId === 'tab1' && map) {
+        setTimeout(() => map.invalidateSize(), 100);
+      }
+      if (tabId === 'tab3') loadBenchmarks();
+    }
+
+    function toggleAlgoParams() {
+      const alg = document.getElementById('algorithm').value;
+      document.getElementById('depthBox').classList.toggle('opacity-40', alg === 'mcts');
+      document.getElementById('rolloutBox').classList.toggle('opacity-40', alg === 'minimax' || alg === 'alphabeta');
+    }
+
+    function initMap(center) {
+      if (map) return;
+      map = L.map('map').setView(center, 14);
+      L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+        attribution: '&copy; OpenStreetMap &copy; CARTO',
+        maxZoom: 19
+      }).addTo(map);
+      roadLayer.addTo(map);
+      facilityLayer.addTo(map);
+      disruptionLayer.addTo(map);
+      routeLayer.addTo(map);
+    }
+
+    async function loadConfig() {
+      const res = await fetch('/api/config');
+      const cfg = await res.json();
+      document.getElementById('baseGraphBanner').textContent =
+        `Reusing exact Lab 2 Dhaka OSMnx Graph (${cfg.base_graph_nodes.toLocaleString()} nodes, ${cfg.base_graph_edges.toLocaleString()} edges) • Connected SCC Subgraphs: 200, 500, 1000, 3000`;
+    }
+
+    async function loadNetwork() {
+      const size = document.getElementById('networkSize').value;
+      const scenario = document.getElementById('scenario').value;
+      const vehicle = document.getElementById('vehicleType').value;
+
+      const res = await fetch(`/api/network?size=${size}&scenario=${encodeURIComponent(scenario)}&vehicle_type=${encodeURIComponent(vehicle)}`);
+      const data = await res.json();
+      currentNetworkData = data;
+
+      initMap(data.center);
+      map.setView(data.center, size <= 500 ? 15 : (size <= 1000 ? 14 : 13));
+
+      // Populate start & target dropdowns
+      const startSel = document.getElementById('startNode');
+      startSel.innerHTML = data.start_candidates.map(c =>
+        `<option value="${c.node_id}" ${c.node_id === data.default_start ? 'selected' : ''}>${c.label}</option>`
+      ).join('');
+
+      const targetSel = document.getElementById('targetNode');
+      const targets = data.facilities.filter(f => f.category_type === 'Hospital' || f.node_id === data.default_target);
+      let tHtml = targets.map(f =>
+        `<option value="${f.node_id}" ${f.node_id === data.default_target ? 'selected' : ''}>[${f.category_type}] ${f.name}</option>`
+      ).join('');
+      if (!targets.some(f => f.node_id === data.default_target)) {
+        tHtml = `<option value="${data.default_target}" selected>Incident Target Node #${data.default_target}</option>` + tHtml;
+      }
+      targetSel.innerHTML = tHtml;
+
+      // Render road edges subtly colored by safety
+      roadLayer.clearLayers();
+      data.road_edges.forEach(e => {
+        const color = e.safety < 45 ? '#78350f' : '#334155';
+        L.polyline(e.coords, { color, weight: 1.5, opacity: 0.55 })
+          .bindTooltip(`${e.name}<br/>Safety: ${e.safety}/100 • Cong: ${e.congestion}% • Water: ${e.waterlogging}%`)
+          .addTo(roadLayer);
+      });
+
+      // Render facilities
+      facilityLayer.clearLayers();
+      data.facilities.forEach(f => {
+        const color = f.category_type === 'Hospital' ? '#38bdf8' : (f.category_type === 'Fire' ? '#f87171' : '#a78bfa');
+        L.circleMarker([f.lat, f.lng], {
+          radius: 7, color: '#fff', weight: 1.5, fillColor: color, fillOpacity: 0.95
+        }).bindTooltip(`<b>${f.name}</b><br/>Type: ${f.category_type} (${f.area})`).addTo(facilityLayer);
+      });
+    }
+
+    async function runSimulation() {
+      const btn = document.getElementById('runBtn');
+      btn.disabled = true;
+      btn.textContent = 'Running Search...';
+
+      try {
+        const payload = {
+          network_size: parseInt(document.getElementById('networkSize').value, 10),
+          start_node: parseInt(document.getElementById('startNode').value, 10),
+          target_node: parseInt(document.getElementById('targetNode').value, 10),
+          vehicle_type: document.getElementById('vehicleType').value,
+          scenario: document.getElementById('scenario').value,
+          algorithm: document.getElementById('algorithm').value,
+          depth: parseInt(document.getElementById('searchDepth').value, 10),
+          move_ordering: document.getElementById('moveOrdering').checked,
+          rollouts: parseInt(document.getElementById('mctsRollouts').value, 10),
+          adversary_enabled: document.getElementById('adversaryEnabled').checked,
+        };
+
+        const res = await fetch('/api/simulate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        const ep = data.primary;
+        const rootCheck = data.root_pruning_check;
+
+        // Update KPIs
+        const prunedVal = ep.algorithm === 'alphabeta' ? `${rootCheck.exact_nodes_avoided} (${rootCheck.pruning_pct}%)` : `${ep.total_nodes_pruned}`;
+        document.getElementById('kpiNodes').textContent = `${ep.total_nodes_visited.toLocaleString()}`;
+        document.getElementById('kpiPrunePct').textContent =
+          ep.algorithm === 'alphabeta' ? `Root Pruned: ${prunedVal}` : `Cutoffs: ${ep.total_nodes_pruned}`;
+
+        document.getElementById('kpiDepth').textContent =
+          ep.algorithm === 'mcts' ? `${ep.avg_layers_expanded} layers` : `Depth ${ep.max_depth_reached}`;
+        document.getElementById('kpiRollouts').textContent =
+          ep.algorithm === 'mcts' ? `Rollouts: ${ep.total_rollouts} | Reroutes: ${ep.reroute_count}` : `Re-routes: ${ep.reroute_count} | Goal: ${ep.reached_goal ? 'YES' : 'NO'}`;
+
+        document.getElementById('kpiDist').textContent = `${ep.total_distance_m.toFixed(0)} m`;
+        document.getElementById('kpiSafety').textContent = `Safety: ${ep.avg_road_safety}/100`;
+
+        document.getElementById('kpiUtil').textContent = `${ep.perceived_utility.toFixed(0)} vs ${ep.true_utility.toFixed(0)}`;
+        document.getElementById('kpiRuntime').textContent = `Runtime: ${ep.total_runtime_ms.toFixed(1)} ms`;
+
+        // Draw routes on map
+        routeLayer.clearLayers();
+        disruptionLayer.clearLayers();
+
+        if (ep.initial_planned_coords && ep.initial_planned_coords.length > 1) {
+          L.polyline(ep.initial_planned_coords, {
+            color: '#38bdf8', weight: 4, opacity: 0.7, dashArray: '7, 7'
+          }).bindTooltip('Initial Planned Route (Perceived)').addTo(routeLayer);
+        }
+        if (ep.path_coords && ep.path_coords.length > 1) {
+          L.polyline(ep.path_coords, {
+            color: '#34d399', weight: 5, opacity: 0.95
+          }).bindTooltip(`Actual Traversed Route (${ep.algorithm.toUpperCase()})`).addTo(routeLayer);
+
+          const startPt = ep.path_coords[0];
+          const endPt = ep.path_coords[ep.path_coords.length - 1];
+          L.circleMarker(startPt, { radius: 8, color: '#fff', fillColor: '#22c55e', fillOpacity: 1 })
+            .bindTooltip(`Start Node #${ep.start_node}`).addTo(routeLayer);
+          L.circleMarker(endPt, { radius: 8, color: '#fff', fillColor: '#facc15', fillOpacity: 1 })
+            .bindTooltip(`Final Position #${ep.path[ep.path.length - 1]}`).addTo(routeLayer);
+        }
+
+        // Draw disrupted & spoofed edges
+        (ep.disrupted_edges || []).forEach(d => {
+          const color = d.blocked ? '#f43f5e' : (d.spoofed ? '#e879f9' : '#fbbf24');
+          L.polyline(d.coords, { color, weight: 6, opacity: 0.9 })
+            .bindTooltip(
+              `<b>${d.action}</b> on ${d.road_name}<br/>` +
+              `Congestion: Perceived ${d.perceived_congestion}% vs Actual ${d.true_congestion}%<br/>` +
+              `Waterlogging: ${d.true_waterlogging}% • Safety: Perceived ${d.perceived_safety} vs Actual ${d.true_safety}`
+            ).addTo(disruptionLayer);
+        });
+
+        // Side-by-side comparison table if compare mode
+        const strip = document.getElementById('compareStrip');
+        if (data.mode === 'compare' && data.comparisons) {
+          strip.classList.remove('hidden');
+          document.getElementById('compareStripBody').innerHTML = data.comparisons.map(c => `
+            <tr>
+              <td class="py-1.5 pr-3 font-semibold text-white">${c.algorithm.toUpperCase()}</td>
+              <td class="py-1.5 pr-3">${c.reached_goal ? '<span class="text-emerald-400">YES</span>' : '<span class="text-rose-400">NO</span>'}</td>
+              <td class="py-1.5 pr-3">${c.total_distance_m.toFixed(0)}</td>
+              <td class="py-1.5 pr-3">${c.avg_road_safety}/100</td>
+              <td class="py-1.5 pr-3">${c.reroute_count}</td>
+              <td class="py-1.5 pr-3">${c.total_nodes_visited.toLocaleString()}</td>
+              <td class="py-1.5 pr-3">${c.true_utility.toFixed(1)}</td>
+              <td class="py-1.5">${c.total_runtime_ms.toFixed(1)}</td>
+            </tr>
+          `).join('');
+        } else {
+          strip.classList.add('hidden');
+        }
+
+        // Render Event Log
+        const logEl = document.getElementById('eventLog');
+        document.getElementById('eventCountBadge').textContent = `${ep.events.length} events`;
+        logEl.innerHTML = ep.events.map(ev => {
+          const isMax = ev.player === 'MAX';
+          const badge = isMax
+            ? 'bg-sky-500/20 text-sky-300 border-sky-500/30'
+            : (ev.action_type === 'NO_DISRUPTION' ? 'bg-slate-800 text-slate-400 border-slate-700' : 'bg-rose-500/20 text-rose-300 border-rose-500/30');
+          return `
+            <div class="p-2.5 rounded-lg bg-slate-800/60 border border-slate-800">
+              <div class="flex items-center justify-between gap-2 mb-1">
+                <span class="px-1.5 py-0.5 text-[10px] font-bold rounded border ${badge}">#${ev.step} ${ev.player} • ${ev.action_label}</span>
+                <span class="text-[10px] text-slate-400">U=${ev.true_utility.toFixed(0)}</span>
+              </div>
+              <div class="text-slate-300">${ev.details}</div>
+              ${ev.spoof_info ? `<div class="mt-1 text-[10px] text-fuchsia-300">Spoof Trap: Reported Cong=${ev.spoof_info.reported_congestion}% vs Actual=${ev.spoof_info.actual_congestion}%</div>` : ''}
+            </div>
+          `;
+        }).join('');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Run Adversarial Dispatch';
+      }
+    }
+
+    async function runDecisionInspector() {
+      const btn = document.getElementById('inspectBtn');
+      btn.disabled = true;
+      btn.textContent = 'Inspecting...';
+      try {
+        const payload = {
+          network_size: parseInt(document.getElementById('networkSize').value, 10),
+          start_node: parseInt(document.getElementById('startNode').value, 10),
+          target_node: parseInt(document.getElementById('targetNode').value, 10),
+          vehicle_type: document.getElementById('vehicleType').value,
+          scenario: document.getElementById('scenario').value,
+          depth: parseInt(document.getElementById('searchDepth').value, 10),
+          rollouts: parseInt(document.getElementById('mctsRollouts').value, 10),
+          adversary_enabled: document.getElementById('adversaryEnabled').checked,
+        };
+        const res = await fetch('/api/inspect-decision', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+
+        const banner = document.getElementById('equivBanner');
+        banner.classList.remove('hidden');
+        const ok = data.values_match_unordered && data.values_match_ordered;
+        banner.className = `rounded-xl border p-3 text-xs font-medium ${ok ? 'bg-emerald-950/50 border-emerald-700 text-emerald-300' : 'bg-rose-950/50 border-rose-700 text-rose-300'}`;
+        banner.textContent = ok
+          ? `VERIFIED: Alpha-Beta Pruning (Unordered & Move-Ordered) returned the EXACT same minimax value as exhaustive Minimax on Node #${data.start_node} -> #${data.target_node} (depth=${data.depth}).`
+          : 'WARNING: Value mismatch detected.';
+
+        document.getElementById('inspectorTableBody').innerHTML = data.rows.map(r => `
+          <tr>
+            <td class="py-2 pr-4 font-semibold text-white">${r.algorithm}</td>
+            <td class="py-2 pr-4 text-sky-300">${r.best_action}</td>
+            <td class="py-2 pr-4">${r.value}</td>
+            <td class="py-2 pr-4">${r.nodes_visited}</td>
+            <td class="py-2 pr-4">${r.prune_cutoffs}</td>
+            <td class="py-2 pr-4 text-emerald-400 font-semibold">${r.exact_nodes_avoided}</td>
+            <td class="py-2 pr-4 text-emerald-400 font-semibold">${r.pruning_pct}%</td>
+            <td class="py-2 pr-4">${r.depth_or_layers}</td>
+            <td class="py-2">${r.runtime_ms}</td>
+          </tr>
+        `).join('');
+
+        document.getElementById('mctsChildrenBody').innerHTML = (data.mcts_root_children || []).map(c => `
+          <tr class="${c.selected ? 'bg-sky-950/40' : ''}">
+            <td class="py-1.5 pr-3 font-medium text-white">${c.action}</td>
+            <td class="py-1.5 pr-3">${c.visits}</td>
+            <td class="py-1.5 pr-3">${c.total_reward}</td>
+            <td class="py-1.5 pr-3">${c.avg_reward}</td>
+            <td class="py-1.5 pr-3">${c.ucb1}</td>
+            <td class="py-1.5">${c.selected ? '<span class="text-emerald-400 font-bold">SELECTED</span>' : ''}</td>
+          </tr>
+        `).join('');
+
+        document.getElementById('minimaxChildrenBody').innerHTML = (data.minimax_root_children || []).map(c => `
+          <tr>
+            <td class="py-1.5 pr-3 font-medium text-white">${c.action}</td>
+            <td class="py-1.5 pr-3">${c.player}</td>
+            <td class="py-1.5">${c.value}</td>
+          </tr>
+        `).join('');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Inspect Current Root Decision';
+      }
+    }
+
+    async function loadBenchmarks() {
+      const res = await fetch('/api/benchmarks');
+      const data = await res.json();
+      const ts = Date.now();
+      document.getElementById('chartsGrid').innerHTML = (data.charts || []).map(c => `
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <h3 class="text-sm font-bold text-slate-200 mb-3">${c.title}</h3>
+          <img src="${c.url}?t=${ts}" alt="${c.title}" class="w-full rounded-lg border border-slate-800" />
+        </div>
+      `).join('');
+
+      document.getElementById('benchmarkTableBody').innerHTML = (data.episodes || []).map(r => `
+        <tr>
+          <td class="py-1.5 pr-3 text-slate-400">${r.benchmark_group}</td>
+          <td class="py-1.5 pr-3 font-semibold text-white">${r.network_size}</td>
+          <td class="py-1.5 pr-3">${r.scenario}</td>
+          <td class="py-1.5 pr-3">${r.adversary_enabled ? '<span class="text-rose-400">Active</span>' : '<span class="text-slate-400">Off</span>'}</td>
+          <td class="py-1.5 pr-3 text-sky-300">${r.algorithm}</td>
+          <td class="py-1.5 pr-3">${r.reached_goal ? '<span class="text-emerald-400">YES</span>' : '<span class="text-rose-400">NO</span>'}</td>
+          <td class="py-1.5 pr-3">${Number(r.route_distance_m).toFixed(0)}</td>
+          <td class="py-1.5 pr-3">${r.avg_road_safety}</td>
+          <td class="py-1.5 pr-3">${r.reroute_count}</td>
+          <td class="py-1.5 pr-3">${Number(r.perceived_cost).toFixed(1)}</td>
+          <td class="py-1.5 pr-3">${Number(r.true_cost).toFixed(1)}</td>
+          <td class="py-1.5">${Number(r.runtime_ms).toFixed(1)}</td>
+        </tr>
+      `).join('');
+    }
+
+    // Boot
+    (async () => {
+      await loadConfig();
+      await loadNetwork();
+      toggleAlgoParams();
+    })();
+  </script>
+</body>
+</html>

@@ -19,9 +19,9 @@ All dependencies are installed in `.venv/`.
 
 ### 1. Launch Interactive Web Dashboard
 ```bash
-.venv/bin/python app.py
+python3 run.py
 ```
-Then open `http://localhost:8000` in your browser.
+*(Or `.venv/bin/python app.py`)* — then open `http://localhost:8000` in your browser.
 - **Tab 1 — Live Adversarial Simulation:** Interactive Dhaka map, start/hospital selection, environmental scenarios, algorithm selector, KPI cards, and turn-by-turn Adversarial Event Log.
 - **Tab 2 — Algorithm & Tree Inspector:** Side-by-side comparison proving Alpha-Beta matches Minimax's exact value while pruning nodes, plus MCTS UCB1 & root child visit table.
 - **Tab 3 — Benchmark Gallery:** Pre-generated PNG charts & CSV summary covering 200–3000 nodes, 50/100/200 rollouts, and all 3 weather/traffic scenarios.

@@ -9,7 +9,10 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <style>
     body { background: #0b1120; color: #e2e8f0; font-family: Inter, system-ui, sans-serif; }
-    .leaflet-container { background: #0f172a; border-radius: 0.75rem; }
+    .leaflet-container { background: #0d131f !important; border-radius: 0.75rem; }
+    .dark-tiles .leaflet-tile {
+      filter: brightness(0.65) invert(1) contrast(3.2) hue-rotate(200deg) saturate(0.25);
+    }
     .tab-btn.active { background: #0284c7; color: #fff; border-color: #38bdf8; }
     ::-webkit-scrollbar { width: 7px; height: 7px; }
     ::-webkit-scrollbar-thumb { background: #334155; border-radius: 4px; }
@@ -171,7 +174,7 @@
 
       <!-- Map -->
       <div class="relative flex-1 min-h-[470px] bg-slate-900 border border-slate-800 rounded-xl p-1.5">
-        <div id="map" class="w-full h-full min-h-[460px]"></div>
+        <div id="map" class="w-full h-full min-h-[460px] dark-tiles"></div>
       </div>
 
       <!-- Side-by-Side Comparison Strip (shown when Compare All 3 is used) -->
@@ -353,8 +356,8 @@
     function initMap(center) {
       if (map) return;
       map = L.map('map').setView(center, 14);
-      L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-        attribution: '&copy; OpenStreetMap &copy; CARTO',
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
         maxZoom: 19
       }).addTo(map);
       roadLayer.addTo(map);
@@ -407,13 +410,31 @@
           .addTo(roadLayer);
       });
 
-      // Render facilities
+      // Render facilities with Lab 2 distinct category badges
       facilityLayer.clearLayers();
       data.facilities.forEach(f => {
-        const color = f.category_type === 'Hospital' ? '#38bdf8' : (f.category_type === 'Fire' ? '#f87171' : '#a78bfa');
-        L.circleMarker([f.lat, f.lng], {
-          radius: 7, color: '#fff', weight: 1.5, fillColor: color, fillOpacity: 0.95
-        }).bindTooltip(`<b>${f.name}</b><br/>Type: ${f.category_type} (${f.area})`).addTo(facilityLayer);
+        const cat = f.category_type || '';
+        let bg = '#059669';
+        let iconChar = '📦';
+        if (cat.includes('Hospital') || f.name.includes('Hospital') || f.name.includes('BSMMU')) {
+          bg = '#dc2626';
+          iconChar = '✚';
+        } else if (cat.includes('Fire') || f.name.includes('Fire')) {
+          bg = '#ea580c';
+          iconChar = '🔥';
+        } else if (cat.includes('Police') || f.name.includes('Police') || f.name.includes('RAB')) {
+          bg = '#2563eb';
+          iconChar = '🛡️';
+        }
+        const divIcon = L.divIcon({
+          html: `<div style="width:26px;height:26px;border-radius:7px;background:${bg};border:2px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,0.65);display:flex;align-items:center;justify-content:center;color:#fff;font-size:12px;font-weight:bold;">${iconChar}</div>`,
+          className: 'custom-facility-marker',
+          iconSize: [26, 26],
+          iconAnchor: [13, 13]
+        });
+        L.marker([f.lat, f.lng], { icon: divIcon })
+          .bindTooltip(`<b>${f.name}</b><br/>Type: ${f.category_type} (${f.area})`)
+          .addTo(facilityLayer);
       });
     }
 
